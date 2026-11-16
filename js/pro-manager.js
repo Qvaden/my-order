@@ -890,13 +890,15 @@
         }
 
         console.info('[ProManager] VKWebAppShowOrderBox не сработал:', type || err);
+        var betaMsg = 'Оплата через ВК скоро появится! Для первых пользователей месяц PRO доступен бесплатно по промокоду MYORDER-PRO-30 — нажмите кнопку промокода ниже.';
         if (window.VK && window.VK.notify) {
-          window.VK.notify('Не удалось открыть оплату ВКонтакте', 'error');
+          window.VK.notify(betaMsg, 'info');
         }
         return {
           purchased: false,
           cancelled: false,
-          message: 'Ошибка оплаты' + (type ? ' (' + type + ')' : '') + '. Попробуйте ещё раз.'
+          betaNotice: true,
+          message: betaMsg
         };
       });
   }

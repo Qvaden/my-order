@@ -2597,6 +2597,8 @@
         refreshWithStatus('sub', 'PRO активен: данные под PIN-защитой и синхронизируются с облаком.', 'ok');
       } else if (res && res.cancelled) {
         showStatus(el, 'sub', 'Оплата отменена.', 'info');
+      } else if (res && res.betaNotice && res.message) {
+        showStatus(el, 'sub', res.message, 'info');
       } else if (res && res.message) {
         showStatus(el, 'sub', res.message, 'error');
       }
