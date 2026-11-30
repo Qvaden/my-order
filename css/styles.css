@@ -7486,3 +7486,104 @@ body.printing-mode .nav-bottom {
   color: var(--color-primary, #2563EB);
   font-weight: 800;
 }
+
+/* ================================================================
+   СКРЫТИЕ PRO-БЕЙДЖЕЙ И ОНБОРДИНГ-ТУР (v12-30)
+   ================================================================ */
+
+.pro-badge,
+.badge--pro {
+  display: none !important;
+}
+
+.onboarding-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(15, 23, 42, 0.56);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.onboarding-overlay.is-open {
+  opacity: 1;
+}
+
+.onboarding-card {
+  width: 100%;
+  max-width: 390px;
+  background: var(--surface-card, #ffffff);
+  color: var(--text-primary, #0f172a);
+  border: 1px solid var(--border-color, rgba(15, 23, 42, 0.1));
+  border-radius: 24px;
+  padding: 28px 24px 22px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28);
+  text-align: center;
+}
+
+.onboarding-card__step {
+  display: inline-block;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(37, 99, 235, 0.1);
+  color: var(--color-primary, #2563EB);
+  font-size: 12px;
+  font-weight: 700;
+  margin-bottom: 14px;
+}
+
+.onboarding-card__icon {
+  font-size: 46px;
+  line-height: 1;
+  margin-bottom: 14px;
+}
+
+.onboarding-card__title {
+  font-size: 20px;
+  font-weight: 800;
+  margin: 0 0 10px 0;
+  color: var(--text-primary, #0f172a);
+}
+
+.onboarding-card__desc {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-secondary, #64748b);
+  margin: 0 0 20px 0;
+  min-height: 64px;
+}
+
+.onboarding-dots {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+
+.onboarding-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--border-color, rgba(100, 116, 139, 0.3));
+  transition: width 0.2s ease, background 0.2s ease;
+}
+
+.onboarding-dot.is-active {
+  width: 22px;
+  background: var(--color-primary, #2563EB);
+}
+
+.onboarding-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.onboarding-actions .btn {
+  flex: 1;
+  min-height: 44px;
+}

@@ -221,7 +221,7 @@
         return '<section class="home-today" id="home-today"></section>';
       },
       proBanner: function () {
-        return isProUser() ? '' : proUpsellHtml();
+        return '';
       }
     };
 
@@ -382,17 +382,23 @@
     var bentoWrap = document.getElementById('home-bento-hero-wrap');
     if (bentoWrap) {
       var totalItems = (s.paymentsTotal || 0) + (s.tasksTotal || 0);
+      var isBrandNew = totalItems === 0 && (s.metersTotal || 0) === 0 && (s.docsTotal || 0) === 0;
       var pendingItems = (s.pendingCount || 0) + (s.todayCount || 0);
       var doneItems = Math.max(0, totalItems - pendingItems);
-      var pct = totalItems > 0 ? Math.round((doneItems / totalItems) * 100) : 100;
+      var pct = isBrandNew ? 0 : (totalItems > 0 ? Math.round((doneItems / totalItems) * 100) : 100);
       var C = 188.5; // 2 * PI * 30
       var strokeOffset = C - (pct / 100) * C;
-      var isPerfect = pct === 100;
+      var isPerfect = !isBrandNew && pct === 100;
 
-      var bentoTitle = isPerfect ? 'Всё выполнено! 🎉' : (pct + '% месяца закрыто');
-      var bentoDesc = isPerfect
-        ? 'Все счета оплачены и срочных дел нет. Отличная работа!'
-        : (s.pendingCount > 0 ? ('Ожидает оплаты: ' + s.pendingMoney + ' · передать ' + s.needReading + ' счётч.') : 'Остались только плановые дела');
+      var ringSub = isBrandNew ? 'старт' : 'порядок';
+      var bentoTitle = isBrandNew
+        ? 'Добро пожаловать! 👋'
+        : (isPerfect ? 'Всё выполнено! 🎉' : (pct + '% месяца закрыто'));
+      var bentoDesc = isBrandNew
+        ? 'Добавьте первый платёж, счётчик или дело — здесь появится ваш прогресс за месяц.'
+        : (isPerfect
+            ? 'Все счета оплачены и срочных дел нет. Отличная работа!'
+            : (s.pendingCount > 0 ? ('Ожидает оплаты: ' + s.pendingMoney + ' · передать ' + s.needReading + ' счётч.') : 'Остались только плановые дела'));
 
       var isPro = Boolean(window.ProManager && window.ProManager.isPro && window.ProManager.isPro());
 
@@ -406,19 +412,23 @@
             '</svg>' +
             '<div class="home-bento-hero__ring-text">' +
               '<span>' + pct + '%</span>' +
-              '<span class="home-bento-hero__ring-sub">порядок</span>' +
+              '<span class="home-bento-hero__ring-sub">' + ringSub + '</span>' +
             '</div>' +
           '</div>' +
           '<div class="home-bento-hero__content">' +
             '<h3 class="home-bento-hero__title">' + bentoTitle + '</h3>' +
             '<p class="home-bento-hero__desc">' + bentoDesc + '</p>' +
             '<div id="home-score-wrap"></div>' +
-            (isPro
-              ? '<div style="margin-top:6px;"><span class="home-bento-hero__pro-badge">👑 Умный радар: бюджет под контролем</span></div>'
+            (isPro && !isBrandNew
+              ? '<div style="margin-top:6px;"><span class="home-bento-hero__pro-badge">✨ Умный радар: бюджет под контролем</span></div>'
               : '') +
           '</div>' +
         '</div>' +
       '</div>';
+
+      if (isBrandNew) {
+        setTimeout(function () { showOnboardingTour(false); }, 350);
+      }
 
       if (window.HomeScore && window.HomeScore.calculate) {
         window.HomeScore.calculate().then(function (scoreData) {
@@ -1233,6 +1243,108 @@
     init();
   }
 
+  /**
+   * Короткий 3-шаговый тур знакомства с функциями при первом запуске.
+   * @param {boolean} [force] — открыть принудительно (из настроек или по кнопке)
+   */
+  function showOnboardingTour(force) {
+    try {
+      if (!force && localStorage.getItem('myorder_onboarding_done') === '1') {
+        return;
+      }
+    } catch (e) {}
+
+    if (document.querySelector('.onboarding-overlay') || document.querySelector('.modal-overlay')) {
+      return;
+    }
+
+    var steps = [
+      {
+        icon: '💳',
+        title: 'Платежи и подписки',
+        desc: 'Записывайте квитанции ЖКУ и регулярные списания, чтобы заранее видеть сроки и суммы оплат.'
+      },
+      {
+        icon: '💧',
+        title: 'Счётчики и документы',
+        desc: 'Фиксируйте показания воды, света и газа по месяцам и следите за сроками паспортов, полисов и гарантий.'
+      },
+      {
+        icon: '✅',
+        title: 'Дела, статистика и офлайн',
+        desc: 'Ведите список домашних дел, смотрите графики расходов и пользуйтесь приложением даже без интернета.'
+      }
+    ];
+
+    var idx = 0;
+    var overlay = document.createElement('div');
+    overlay.className = 'onboarding-overlay';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', 'Знакомство с приложением');
+
+    var card = document.createElement('div');
+    card.className = 'onboarding-card';
+    overlay.appendChild(card);
+
+    function finishTour() {
+      try { localStorage.setItem('myorder_onboarding_done', '1'); } catch (e) {}
+      overlay.classList.remove('is-open');
+      setTimeout(function () {
+        if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+      }, 200);
+    }
+
+    function paintStep() {
+      var st = steps[idx];
+      var isLast = idx === steps.length - 1;
+      var dotsHtml = steps.map(function (_, i) {
+        return '<span class="onboarding-dot' + (i === idx ? ' is-active' : '') + '"></span>';
+      }).join('');
+
+      card.innerHTML = '' +
+        '<div class="onboarding-card__step">Шаг ' + (idx + 1) + ' из ' + steps.length + '</div>' +
+        '<div class="onboarding-card__icon" aria-hidden="true">' + st.icon + '</div>' +
+        '<h3 class="onboarding-card__title">' + st.title + '</h3>' +
+        '<p class="onboarding-card__desc">' + st.desc + '</p>' +
+        '<div class="onboarding-dots" aria-hidden="true">' + dotsHtml + '</div>' +
+        '<div class="onboarding-actions">' +
+          '<button type="button" class="btn btn--secondary" data-tour-action="skip">Пропустить</button>' +
+          '<button type="button" class="btn btn--primary" data-tour-action="next">' +
+            (isLast ? 'Начать работу' : 'Далее →') +
+          '</button>' +
+        '</div>';
+    }
+
+    card.addEventListener('click', function (e) {
+      var btn = e.target && e.target.closest('[data-tour-action]');
+      if (!btn) return;
+      var act = btn.getAttribute('data-tour-action');
+      if (act === 'skip') {
+        finishTour();
+      } else if (act === 'next') {
+        if (idx < steps.length - 1) {
+          idx++;
+          paintStep();
+        } else {
+          finishTour();
+        }
+      }
+    });
+
+    overlay.addEventListener('click', function (e) {
+      if (e.target === overlay) {
+        finishTour();
+      }
+    });
+
+    paintStep();
+    document.body.appendChild(overlay);
+    requestAnimationFrame(function () {
+      overlay.classList.add('is-open');
+    });
+  }
+
   /* ================================================================
      8. ЭКСПОРТ API
      ================================================================ */
@@ -1250,6 +1362,8 @@
     getCurrentRoute: getCurrentRoute,
     /** Список допустимых маршрутов */
     routes: ROUTES,
+    /** Открытие короткого тура по приложению */
+    openTour: function () { showOnboardingTour(true); },
     /** Флаг готовности БД (для внешних модулей) */
     DB_READY: function () { return window.DB_READY; }
   };

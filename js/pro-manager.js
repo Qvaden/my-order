@@ -121,29 +121,9 @@
 
   /**
    * Текущий тариф: 'free' | 'pro'.
-   * Инициализируется СИНХРОННО из URL launch params или localStorage.
+   * Все функции приложения открыты бесплатно (без встроенных покупок).
    */
-  var tier = (function () {
-    var launchId = null;
-    try {
-      if (window.VK && window.VK.userId) {
-        launchId = window.VK.userId();
-      }
-      if (!launchId) {
-        var p = new URLSearchParams(window.location.search);
-        launchId = p.get('vk_user_id');
-      }
-    } catch (e) {}
-
-    if (launchId && isOwnerOrVip(launchId)) {
-      var plan = getTargetPlanForUser(launchId);
-      writeCache('pro', Date.now(), { plan: plan, ownerGrant: true });
-      return 'pro';
-    }
-
-    var cached = readCache();
-    return cached && cached.tier === 'pro' ? 'pro' : 'free';
-  })();
+  var tier = 'pro';
 
   /** @type {boolean} идёт ли платёжный диалог сейчас */
   var purchaseOpen = false;
@@ -728,9 +708,8 @@
       applyProState();
       return Promise.resolve(true);
     }
-    var cached = readCache();
-    tier = cached && cached.tier === 'pro' ? 'pro' : 'free';
-    return Promise.resolve(tier === 'pro');
+    tier = 'pro';
+    return Promise.resolve(true);
   }
 
   /** @returns {boolean} доступен ли PRO-контент прямо сейчас */

@@ -1437,23 +1437,20 @@
     var isOwn = pm && pm.isOwner && pm.isOwner();
     var activePlan = (pm && pm.getActivePlan) ? pm.getActivePlan() : { title: 'PRO' };
 
-    var tierLabel = isP
-      ? (isOwn ? 'Владелец · PRO Навсегда' : (activePlan.title + ' · VIP'))
-      : 'Бесплатный тариф';
-
-    var btnLabel = isOwn ? 'Панель' : (isP ? 'Подписка' : 'Купить PRO');
-    var btnAction = isOwn ? 'owner-panel' : (isP ? 'manage-subscription' : 'buy-pro');
+    var tierLabel = isOwn ? 'Владелец · Все функции открыты' : 'Все функции доступны бесплатно';
+    var btnLabel = isOwn ? 'Панель' : 'О приложении';
+    var btnAction = isOwn ? 'owner-panel' : 'open-tour';
 
     var avatarHtml = photo
       ? '<img src="' + esc(photo) + '" alt="' + esc(name) + '">'
-      : '<span class="settings-profile-card__crown">' + (isP ? '👑' : '⭐') + '</span>';
+      : '<span class="settings-profile-card__crown">✨</span>';
 
     return '<div class="settings-profile-card">' +
       '<div class="settings-profile-card__left">' +
         '<div class="settings-profile-card__avatar">' + avatarHtml + '</div>' +
         '<div class="settings-profile-card__meta">' +
           '<div class="settings-profile-card__title">' + esc(name) + '</div>' +
-          '<div class="settings-profile-card__tier' + (isP ? '' : ' is-free') + '">' +
+          '<div class="settings-profile-card__tier">' +
             '<span class="settings-profile-card__dot"></span>' +
             '<span>' + esc(tierLabel) + '</span>' +
           '</div>' +
@@ -1473,7 +1470,7 @@
       { id: 'appearance', label: 'Вид', icon: '🎨' },
       { id: 'notifications', label: 'Напоминания', icon: '🔔' },
       { id: 'storage', label: 'Данные', icon: '💾' },
-      { id: 'pro', label: 'PRO', icon: '👑' }
+      { id: 'pro', label: 'Ещё', icon: '✨' }
     ];
 
     return '<div class="settings-nav-capsule" role="tablist" aria-label="Разделы настроек">' +
@@ -1543,9 +1540,8 @@
           reportSectionHtml() +
           dangerSectionHtml() +
         '</div>' +
-        // Вкладка 4: PRO (Подписка, PIN, Семья, Копилка)
+        // Вкладка 4: Ещё (PIN, Семья, Копилка)
         '<div class="settings-tab-panel' + (activeSettingsTab === 'pro' ? ' settings-tab-panel--active' : '') + '" data-settings-panel="pro">' +
-          subscriptionSectionHtml() +
           pinSectionHtml() +
           familySectionHtml() +
           (window.ValuePack && window.ValuePack.renderSavingsGoalHtml ? window.ValuePack.renderSavingsGoalHtml() : '') +
@@ -1617,6 +1613,11 @@
       'manage-subscription': handleManageSubscription,
       'promo-code': handlePromoCodeModal,
       'owner-panel': handleOwnerPanelModal,
+      'open-tour': function () {
+        if (window.App && window.App.openTour) {
+          window.App.openTour();
+        }
+      },
       'tax-deduction': function () {
         if (window.TaxDeduction && window.TaxDeduction.openReport) {
           window.TaxDeduction.openReport();

@@ -36,10 +36,10 @@
       icon: '🛡️'
     },
     {
-      id: 'pro_vip',
-      title: 'Золотой хозяин',
-      desc: 'Активен статус PRO с безграничными возможностями.',
-      icon: '👑'
+      id: 'first_step',
+      title: 'Первый шаг',
+      desc: 'Добавлена первая запись в «Мой Порядок».',
+      icon: '🚀'
     }
   ];
 
@@ -108,15 +108,27 @@
       }
       deductions += (overdueTasks * 10);
 
+      var isEmpty = (payments.length === 0 && meters.length === 0 && tasks.length === 0);
+      if (isEmpty) {
+        return {
+          isEmpty: true,
+          score: 0,
+          rank: 'Начало работы',
+          rankIcon: '✨',
+          streakMonths: 0,
+          badges: BADGES_DEF.map(function (b) { return Object.assign({}, b, { unlocked: false }); }),
+          unlockedCount: 0
+        };
+      }
+
       var score = Math.max(15, Math.min(100, 100 - deductions));
 
-      // Если в базе совсем пусто или всё закрыто — ставим 100%
-      if (deductions === 0 || (payments.length === 0 && tasks.length === 0)) {
+      // Если всё закрыто — ставим 100%
+      if (deductions === 0) {
         score = 100;
       }
 
       var isPin = Boolean(window.Security && window.Security.isPinSet && window.Security.isPinSet());
-      var isPro = Boolean(window.ProManager && window.ProManager.isPro && window.ProManager.isPro());
 
       var badges = BADGES_DEF.map(function (b) {
         var unlocked = false;
@@ -124,7 +136,7 @@
         if (b.id === 'meter_keeper') unlocked = (unreadMeters === 0 && meters.length > 0);
         if (b.id === 'task_hero') unlocked = (overdueTasks === 0 && tasks.length > 0);
         if (b.id === 'safe_home') unlocked = isPin;
-        if (b.id === 'pro_vip') unlocked = isPro;
+        if (b.id === 'first_step') unlocked = !isEmpty;
         return Object.assign({}, b, { unlocked: unlocked });
       });
 
@@ -160,10 +172,11 @@
 
   function fallbackResult() {
     return {
-      score: 100,
-      rank: 'Идеальный порядок',
-      rankIcon: '🏆',
-      streakMonths: 1,
+      isEmpty: true,
+      score: 0,
+      rank: 'Начало работы',
+      rankIcon: '✨',
+      streakMonths: 0,
       badges: BADGES_DEF.map(function (b) { return Object.assign({}, b, { unlocked: false }); }),
       unlockedCount: 0
     };
@@ -174,6 +187,13 @@
    */
   function scoreBadgeHtml(data) {
     if (!data) return '';
+    if (data.isEmpty) {
+      return '<button type="button" class="home-score-pill" id="home-tour-trigger" ' +
+        'aria-label="Пройти короткий тур по приложению">' +
+        '<span class="home-score-pill__icon">✨</span>' +
+        '<span class="home-score-pill__score">Короткий тур (3 шага)</span>' +
+      '</button>';
+    }
     return '<button type="button" class="home-score-pill" id="home-score-trigger" ' +
       'aria-label="Индекс порядка дома: ' + data.score + '%. Нажмите для просмотра наград.">' +
       '<span class="home-score-pill__icon">' + data.rankIcon + '</span>' +
@@ -262,10 +282,16 @@
     });
   }
 
-  // Привязка клика по бейджу рейтинга
+  // Привязка клика по бейджу рейтинга и кнопке тура
   document.addEventListener('click', function (e) {
     if (e.target && e.target.closest('#home-score-trigger')) {
       openAchievementsModal();
+      return;
+    }
+    if (e.target && e.target.closest('#home-tour-trigger')) {
+      if (window.App && window.App.openTour) {
+        window.App.openTour();
+      }
     }
   });
 
