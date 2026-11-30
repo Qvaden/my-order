@@ -39,7 +39,7 @@
     {
       "name": "Экспорт в календарь",
       "short_name": "Календарь",
-      "description": "Скачать сроки файлом .ics (PRO)",
+      "description": "Скачать сроки файлом .ics",
       "url": "./index.html?view=calendar",
       "icons": [
         {
