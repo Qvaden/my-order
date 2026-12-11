@@ -772,21 +772,10 @@
    * @returns {string}
    */
   function receiptPayload(payment) {
-    var amount = ((Number(payment.amount) || 0) / 100).toFixed(2);
-    var name = String(payment.title || 'Услуга').replace(/[\r\n]/g, ' ').slice(0, 48);
-
-    return 'SV:000000000000\n' +
-      'Изм:1\n' +
-      'Пол:МОЙ ПОРЯДОК\n' +
-      'ИНН:7707083893\n' +
-      'КПП:773601001\n' +
-      'Банк:ПАО СБЕРБАНК\n' +
-      'Бик:044525225\n' +
-      'Сч:40702810300000011411\n' +
-      'От:40817810099910000001\n' +
-      'Наз:' + name + '\n' +
-      'Сум:' + amount + '\n' +
-      'Лс:МП-' + String(payment.id).padStart(8, '0');
+    if (window.GostQr && window.GostQr.hasValidRequisites && window.GostQr.hasValidRequisites(window.GostQr.getSavedRequisites())) {
+      return window.GostQr.buildGostPayload(payment);
+    }
+    return '';
   }
 
   /**
@@ -815,13 +804,34 @@
   function receiptHtml(payment, qrSvg) {
     var amount = ((Number(payment.amount) || 0) / 100).toFixed(2).replace('.', ',');
     var paid = payment.status === 'paid';
+    var req = (window.GostQr && window.GostQr.getSavedRequisites) ? window.GostQr.getSavedRequisites() : null;
+    var hasReq = Boolean(window.GostQr && window.GostQr.hasValidRequisites && window.GostQr.hasValidRequisites(req));
+
+    var reqSectionHtml = hasReq
+      ? '<div class="receipt-print__body">' +
+          '<div class="receipt-print__qr">' +
+            (qrSvg || '<div class="receipt-print__qr-empty">QR недоступен</div>') +
+            '<div class="receipt-print__qr-hint">QR по вашим реквизитам</div>' +
+          '</div>' +
+          '<div class="receipt-print__props">' +
+            prop('Получатель', req.name) +
+            prop('ИНН', req.payeeInn) +
+            (req.kpp ? prop('КПП', req.kpp) : '') +
+            prop('Банк', req.bankName + ', БИК ' + req.bic) +
+            prop('Расчётный счёт', req.personalAcc) +
+            prop('Лицевой счёт', 'МП-' + esc(String(payment.id).padStart(8, '0'))) +
+          '</div>' +
+        '</div>'
+      : '<div class="receipt-print__props" style="margin-top:16px;padding:12px 14px;border:1px dashed #cbd5e1;border-radius:8px;font-size:13px;color:#475569;">' +
+          'Личная памятка учёта. Банковские реквизиты получателя не указаны — вы можете задать их вручную в окне QR-кода платежа.' +
+        '</div>';
 
     return '' +
       '<div class="receipt-print">' +
         '<div class="receipt-print__head">' +
           '<div>' +
             '<div class="receipt-print__brand">МОЙ ПОРЯДОК</div>' +
-            '<div class="receipt-print__sub">Квитанция на оплату</div>' +
+            '<div class="receipt-print__sub">' + (hasReq ? 'Квитанция по вашим реквизитам' : 'Памятка по платежу') + '</div>' +
           '</div>' +
           '<div class="receipt-print__number">' +
             '№ ' + esc(String(payment.id).padStart(6, '0')) + '<br>' +
@@ -844,29 +854,15 @@
           '<strong>' + esc(amount) + ' ₽</strong>' +
         '</div>' +
 
-        '<div class="receipt-print__body">' +
-          '<div class="receipt-print__qr">' +
-            (qrSvg || '<div class="receipt-print__qr-empty">QR недоступен</div>') +
-            '<div class="receipt-print__qr-hint">Оплата по QR-коду</div>' +
-          '</div>' +
-          '<div class="receipt-print__props">' +
-            prop('Получатель', 'Мой Порядок · ООО «Порядок»') +
-            prop('ИНН', '7707083893') +
-            prop('КПП', '773601001') +
-            prop('Банк', 'ПАО СБЕРБАНК, БИК 044525225') +
-            prop('Расчётный счёт', '40817810099910000001') +
-            prop('Лицевой счёт', 'МП-' + esc(String(payment.id).padStart(8, '0'))) +
-          '</div>' +
-        '</div>' +
+        reqSectionHtml +
 
         '<div class="receipt-print__sign">' +
-          '<div class="receipt-print__sign-line">Подпись получателя ______________</div>' +
+          '<div class="receipt-print__sign-line">Заметка / подпись ______________</div>' +
           '<div class="receipt-print__sign-date">Дата ______________</div>' +
         '</div>' +
 
         '<p class="receipt-print__foot">' +
-          'Квитанция сформирована приложением «Мой Порядок» ' + formatDateTime(new Date()) +
-          '. Оплатите до ' + formatDate(payment.date) + ', чтобы не было пени.' +
+          'Памятка сформирована приложением «Мой Порядок» ' + formatDateTime(new Date()) + '.' +
         '</p>' +
       '</div>';
 
@@ -912,16 +908,19 @@
         return { shown: false, payment: null, message: 'Платёж не найден.' };
       }
 
-      return buildQrSvg(receiptPayload(payment))
-        .catch(function (err) {
-          console.info('[PdfExporter] QR не получился:', err && err.message || err);
-          return '';
-        })
-        .then(function (qrSvg) {
-          return showPrintable(receiptHtml(payment, qrSvg)).then(function () {
-            return { shown: true, payment: payment, message: '' };
-          });
+      var payload = receiptPayload(payment);
+      var qrPromise = payload
+        ? buildQrSvg(payload).catch(function (err) {
+            console.info('[PdfExporter] QR не получился:', err && err.message || err);
+            return '';
+          })
+        : Promise.resolve('');
+
+      return qrPromise.then(function (qrSvg) {
+        return showPrintable(receiptHtml(payment, qrSvg)).then(function () {
+          return { shown: true, payment: payment, message: '' };
         });
+      });
     });
   }
 

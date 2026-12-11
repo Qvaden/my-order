@@ -7587,3 +7587,82 @@ body.printing-mode .nav-bottom {
   flex: 1;
   min-height: 44px;
 }
+
+.consent-check {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-secondary, #64748b);
+  background: rgba(148, 163, 184, 0.08);
+  border: 1px solid var(--border-color, rgba(15, 23, 42, 0.1));
+  border-radius: 14px;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  min-height: 48px;
+  cursor: pointer;
+}
+
+.consent-check input[type="checkbox"] {
+  position: absolute;
+  left: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 44px;
+  height: 44px;
+  opacity: 0;
+  margin: 0;
+  cursor: pointer;
+}
+
+.consent-check__box {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 2px solid var(--border-color, rgba(100, 116, 139, 0.5));
+  background: var(--surface-card, #ffffff);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.consent-check input[type="checkbox"]:checked + .consent-check__box {
+  background: var(--color-primary, #2563EB);
+  border-color: var(--color-primary, #2563EB);
+}
+
+.consent-check input[type="checkbox"]:checked + .consent-check__box::after {
+  content: '✓';
+}
+
+.consent-links {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 14px;
+}
+
+.consent-links a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-primary, #2563EB);
+  text-decoration: underline;
+  border-radius: 10px;
+}
+
+.onboarding-actions .btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

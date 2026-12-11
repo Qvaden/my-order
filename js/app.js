@@ -427,7 +427,15 @@
       '</div>';
 
       if (isBrandNew) {
-        setTimeout(function () { showOnboardingTour(false); }, 350);
+        setTimeout(function () {
+          showPrivacyConsentModal(function () {
+            showOnboardingTour(false);
+          });
+        }, 350);
+      } else {
+        setTimeout(function () {
+          showPrivacyConsentModal(function () {});
+        }, 350);
       }
 
       if (window.HomeScore && window.HomeScore.calculate) {
@@ -1241,6 +1249,74 @@
     document.addEventListener('DOMContentLoaded', init);
   } else {
     init();
+  }
+
+  /**
+   * Обязательное согласие с Политикой конфиденциальности при первом запуске (п. 1.1.4).
+   * @param {Function} [onAccepted]
+   */
+  function showPrivacyConsentModal(onAccepted) {
+    try {
+      if (localStorage.getItem('myorder_privacy_accepted') === '1') {
+        if (typeof onAccepted === 'function') onAccepted();
+        return;
+      }
+    } catch (e) {}
+
+    if (document.querySelector('.onboarding-overlay') || document.querySelector('.modal-overlay')) {
+      return;
+    }
+
+    var overlay = document.createElement('div');
+    overlay.className = 'onboarding-overlay';
+    overlay.setAttribute('data-privacy-consent', '1');
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', 'Согласие с политикой конфиденциальности');
+
+    var card = document.createElement('div');
+    card.className = 'onboarding-card';
+    card.innerHTML = '' +
+      '<div class="onboarding-card__icon" aria-hidden="true">🛡️</div>' +
+      '<h3 class="onboarding-card__title">Политика конфиденциальности</h3>' +
+      '<p class="onboarding-card__desc" style="min-height:auto;">' +
+        'Приложение «Мой Порядок» хранит ваши записи о платежах, показаниях счётчиков, сроках документов и делах локально на устройстве (IndexedDB) и не передаёт их третьим лицам.' +
+      '</p>' +
+      '<label class="consent-check">' +
+        '<input type="checkbox" id="privacy-consent-checkbox">' +
+        '<span class="consent-check__box" aria-hidden="true"></span>' +
+        '<span>Я ознакомился(-лась) и даю согласие на обработку данных в соответствии с документами сервиса «Мой Порядок»</span>' +
+      '</label>' +
+      '<div class="consent-links">' +
+        '<a href="privacy.html" target="_blank" rel="noopener noreferrer">Политика конфиденциальности</a>' +
+        '<a href="terms.html" target="_blank" rel="noopener noreferrer">Пользовательское соглашение</a>' +
+      '</div>' +
+      '<div class="onboarding-actions">' +
+        '<button type="button" class="btn btn--primary" id="privacy-consent-accept" disabled>Принять и продолжить</button>' +
+      '</div>';
+
+    overlay.appendChild(card);
+    document.body.appendChild(overlay);
+    requestAnimationFrame(function () {
+      overlay.classList.add('is-open');
+    });
+
+    var chk = card.querySelector('#privacy-consent-checkbox');
+    var acceptBtn = card.querySelector('#privacy-consent-accept');
+
+    chk.addEventListener('change', function () {
+      acceptBtn.disabled = !chk.checked;
+    });
+
+    acceptBtn.addEventListener('click', function () {
+      if (!chk.checked) return;
+      try { localStorage.setItem('myorder_privacy_accepted', '1'); } catch (e) {}
+      overlay.classList.remove('is-open');
+      setTimeout(function () {
+        if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+        if (typeof onAccepted === 'function') onAccepted();
+      }, 200);
+    });
   }
 
   /**

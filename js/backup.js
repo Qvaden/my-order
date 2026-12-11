@@ -443,6 +443,10 @@
         '<h3 class="backup-security__title">Где хранятся данные</h3>' +
         '<p class="backup-security__text">Ваши данные хранятся только на этом устройстве.</p>' +
         '<p class="backup-security__text">При очистке браузера или переустановке приложения данные будут потеряны. Регулярно делайте резервную копию!</p>' +
+        '<p class="backup-security__text" style="margin-top:8px;">' +
+          '<a href="privacy.html" target="_blank" rel="noopener noreferrer">Политика конфиденциальности</a> · ' +
+          '<a href="terms.html" target="_blank" rel="noopener noreferrer">Пользовательское соглашение</a>' +
+        '</p>' +
       '</div>' +
     '</div>';
   }
