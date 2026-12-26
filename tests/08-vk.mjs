@@ -244,10 +244,24 @@ const shareVK = await vp.evaluate(async () => {
   return window.__vk.calls.map((c) => ({ method: c.method, link: (c.params || {}).link }));
 });
 check('7.5.1 внутри VK share() вызывает VKWebAppShare', shareVK.some((c) => c.method === 'VKWebAppShare'), shareVK);
-check('7.5.2 в шаринг передаётся адрес приложения, а не undefined',
-  shareVK.some((c) => c.method === 'VKWebAppShare' && /localhost:8080/.test(String(c.link))), shareVK);
+check('7.5.2 в шаринг передаётся ссылка на мини-приложение vk.com/app<id>, а не внешний сайт',
+  shareVK.some((c) => c.method === 'VKWebAppShare' && /^https:\/\/vk\.com\/app\d+$/.test(String(c.link))), shareVK);
 
 await gotoSection(vp, 'home', '.home-share-btn');
+// Первый запуск в чистом контексте: окно согласия с политикой перекрывает
+// экран. Принимаем его, чтобы проверить клик по кнопке «Поделиться».
+await vp.waitForSelector('#privacy-consent-checkbox', { timeout: 2000 }).catch(() => {});
+await vp.evaluate(() => {
+  const chk = document.querySelector('#privacy-consent-checkbox');
+  const btn = document.querySelector('#privacy-consent-accept');
+  if (chk && btn) { chk.click(); btn.click(); }
+});
+await vp.waitForTimeout(500);
+await vp.evaluate(() => {
+  const skip = document.querySelector('[data-tour-action="skip"]');
+  if (skip) skip.click();
+});
+await vp.waitForTimeout(400);
 await vp.evaluate(() => { window.__vk.calls.length = 0; });
 await vp.click('.home-share-btn');
 await vp.waitForTimeout(500);

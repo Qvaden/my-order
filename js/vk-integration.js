@@ -339,7 +339,86 @@
   }
 
   /* ================================================================
-     6. ШАРИНГ
+     6.1 ХРАНИЛИЩЕ ПОЛЬЗОВАТЕЛЯ (VK Storage)
+     ================================================================ */
+
+  /**
+   * Читает значение из пользовательского хранилища ВКонтакте.
+   * Оно серверное и привязано к VK ID, поэтому состояние, записанное на
+   * одном устройстве, доступно на всех остальных устройствах пользователя.
+   * Вне VK или при ошибке возвращает null (graceful degradation).
+   * @param {string} key
+   * @returns {Promise<?string>}
+   */
+  function storageGet(key) {
+    if (!isVK() || !bridge || typeof bridge.send !== 'function') {
+      return Promise.resolve(null);
+    }
+    return Promise.resolve()
+      .then(function () { return bridge.send('VKWebAppStorageGet', { keys: [String(key)] }); })
+      .then(function (res) {
+        var items = (res && res.items) || [];
+        for (var i = 0; i < items.length; i++) {
+          if (items[i] && items[i].key === String(key)) {
+            return typeof items[i].value === 'string' ? items[i].value : null;
+          }
+        }
+        return null;
+      })
+      .catch(function () { return null; });
+  }
+
+  /**
+   * Пишет значение в пользовательское хранилище ВКонтакте.
+   * @param {string} key
+   * @param {string} value
+   * @returns {Promise<boolean>} true, если запись подтверждена клиентом VK
+   */
+  function storageSet(key, value) {
+    if (!isVK() || !bridge || typeof bridge.send !== 'function') {
+      return Promise.resolve(false);
+    }
+    return Promise.resolve()
+      .then(function () {
+        return bridge.send('VKWebAppStorageSet', { key: String(key), value: String(value) });
+      })
+      .then(function () { return true; })
+      .catch(function () { return false; });
+  }
+
+  /* ================================================================
+     6.2 ССЫЛКА НА ПРИЛОЖЕНИЕ
+     ================================================================ */
+
+  /** @const {string} резервный ID приложения ВКонтакте («Мой Порядок») */
+  var FALLBACK_APP_ID = '54889953';
+
+  /**
+   * ID приложения: из launch-параметра vk_app_id, иначе резервный.
+   * @returns {string}
+   */
+  function appId() {
+    try {
+      var p = new URLSearchParams(window.location.search);
+      var id = p.get('vk_app_id') || '';
+      if (/^\d+$/.test(id)) { return id; }
+    } catch (e) {}
+    return FALLBACK_APP_ID;
+  }
+
+  /**
+   * Каноническая ссылка на приложение ВКонтакте. Шеринг внутри VK обязан
+   * вести на vk.com/app<id>, а не на внешний домен: иначе пользователь
+   * получает ссылку на сайт-хостинг вместо мини-приложения (замечание
+   * модерации).
+   * @returns {string}
+   */
+  function appLink() {
+    return 'https://vk.com/app' + appId();
+  }
+
+  /* ================================================================
+     6.3 ШАРИНГ
      ================================================================ */
 
   /**
@@ -348,7 +427,7 @@
    * @returns {Promise<void>}
    */
   function shareApp() {
-    var link = window.location.origin + window.location.pathname;
+    var link = isVK() ? appLink() : (window.location.origin + window.location.pathname);
     var title = 'МОЙ ПОРЯДОК — порядок в платежах, документах и делах';
 
     if (isVK() && bridge) {
@@ -480,6 +559,12 @@
     },
     /** @returns {Promise<void>} */
     share: shareApp,
+    /** @returns {Promise<?string>} значение из VK Storage или null */
+    storageGet: storageGet,
+    /** @returns {Promise<boolean>} запись в VK Storage */
+    storageSet: storageSet,
+    /** @returns {string} ссылка на мини-приложение vk.com/app<id> */
+    appLink: appLink,
     /** @returns {Function} отмена показа */
     notify: notify,
     /** @returns {Promise<boolean>} */

@@ -1251,18 +1251,83 @@
     init();
   }
 
+  /** @const {string} ключ согласия с Политикой конфиденциальности */
+  var PRIVACY_KEY = 'myorder_privacy_accepted';
+
+  /** @type {?Promise<boolean>} текущая проверка согласия в VK (без дублей) */
+  var privacyCheckPromise = null;
+
+  /**
+   * Читает согласие из VK Storage — серверного хранилища пользователя,
+   * общего для всех его устройств. Вне VK и при ошибке — false.
+   * @returns {Promise<boolean>}
+   */
+  function readPrivacyFromVK() {
+    if (!window.VK || !window.VK.isVK || !window.VK.isVK() ||
+        typeof window.VK.storageGet !== 'function') {
+      return Promise.resolve(false);
+    }
+    return window.VK.storageGet(PRIVACY_KEY).then(function (value) {
+      return value === '1';
+    });
+  }
+
+  /**
+   * Досинхронизирует локально принятое согласие в VK Storage: если человек
+   * принял политику офлайн или до появления синхронизации, другие его
+   * устройства тоже должны об этом узнать. Вызывается без ожидания.
+   */
+  function syncPrivacyToVK() {
+    if (!window.VK || !window.VK.isVK || !window.VK.isVK()) { return; }
+    if (typeof window.VK.storageGet !== 'function' ||
+        typeof window.VK.storageSet !== 'function') { return; }
+    window.VK.storageGet(PRIVACY_KEY).then(function (value) {
+      if (value !== '1') { window.VK.storageSet(PRIVACY_KEY, '1'); }
+    });
+  }
+
   /**
    * Обязательное согласие с Политикой конфиденциальности при первом запуске (п. 1.1.4).
+   * Факт согласия хранится в VK Storage (синхронизируется между устройствами
+   * пользователя ВКонтакте) и в localStorage как быстрый офлайн-кэш.
    * @param {Function} [onAccepted]
    */
   function showPrivacyConsentModal(onAccepted) {
+    var acceptedLocally = false;
     try {
-      if (localStorage.getItem('myorder_privacy_accepted') === '1') {
+      acceptedLocally = localStorage.getItem(PRIVACY_KEY) === '1';
+    } catch (e) {}
+
+    if (acceptedLocally) {
+      syncPrivacyToVK();
+      if (typeof onAccepted === 'function') onAccepted();
+      return;
+    }
+
+    if (!privacyCheckPromise) {
+      privacyCheckPromise = readPrivacyFromVK().then(function (accepted) {
+        privacyCheckPromise = null;
+        if (accepted) {
+          try { localStorage.setItem(PRIVACY_KEY, '1'); } catch (e) {}
+        }
+        return accepted;
+      });
+    }
+
+    privacyCheckPromise.then(function (acceptedRemote) {
+      if (acceptedRemote) {
         if (typeof onAccepted === 'function') onAccepted();
         return;
       }
-    } catch (e) {}
+      paintPrivacyConsentModal(onAccepted);
+    });
+  }
 
+  /**
+   * Рисует окно согласия с политикой, если его ещё нет на экране.
+   * @param {Function} [onAccepted]
+   */
+  function paintPrivacyConsentModal(onAccepted) {
     if (document.querySelector('.onboarding-overlay') || document.querySelector('.modal-overlay')) {
       return;
     }
@@ -1310,7 +1375,11 @@
 
     acceptBtn.addEventListener('click', function () {
       if (!chk.checked) return;
-      try { localStorage.setItem('myorder_privacy_accepted', '1'); } catch (e) {}
+      try { localStorage.setItem(PRIVACY_KEY, '1'); } catch (e) {}
+      // Серверное хранилище VK: согласие действует на всех устройствах
+      if (window.VK && typeof window.VK.storageSet === 'function') {
+        window.VK.storageSet(PRIVACY_KEY, '1');
+      }
       overlay.classList.remove('is-open');
       setTimeout(function () {
         if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
