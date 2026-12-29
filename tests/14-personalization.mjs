@@ -51,8 +51,8 @@ const freeGateRes = await page.evaluate(async () => {
 
 check('14.1.1 Free: смена акцента заблокирована (остаётся blue)',
   !freeGateRes.accentOk && freeGateRes.currentAccent === 'blue', freeGateRes);
-check('14.1.2 Free: высокий контраст, тактильность и звук заблокированы',
-  !freeGateRes.contrastOk && !freeGateRes.hapticsOk && !freeGateRes.soundOk, freeGateRes);
+check('14.1.2 Free: высокий контраст заблокирован, а тактильность и звук доступны (v30 — всё бесплатно)',
+  !freeGateRes.contrastOk && freeGateRes.hapticsOk && freeGateRes.soundOk, freeGateRes);
 check('14.1.3 Free: создание пользовательских категорий заблокировано',
   !freeGateRes.catOk, freeGateRes);
 

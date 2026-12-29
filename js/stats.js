@@ -825,7 +825,7 @@
    */
   function buildComparison(payments) {
     var current = getPeriodRange(activePeriod);
-    var prev = previousPeriodRange(current);
+    var prev = previousPeriodRange(current, activePeriod);
 
     var now = 0;
     var before = 0;
@@ -849,23 +849,27 @@
       percent: percent,
       current: current,
       previous: prev,
+      period: activePeriod,
       hasBaseline: before > 0
     };
   }
 
   /**
-   * Зеркало периода месяц назад — с тем же числом дней, чтобы сравнивать
-   * корректные объёмы (с 1 по 9 число сравниваем с 1–9 числом прошлого месяца,
-   * а не с полным месяцем).
+   * Сдвигает период назад на его собственную длину (баг 7732934):
+   * месяц — на 1 месяц, 3 месяца — на 3, год — на 12. Раньше всегда
+   * отнимался один месяц и предыдущий период пересекался с текущим.
+   * Длина в днях сохраняется, чтобы объёмы были сопоставимы.
    * @param {{start: string, end: string}} range
-   * @returns {{start: string, end: string}}
+   * @param {string} [period] — 'month' | '3months' | 'year'
+   * @returns {{start: string, end: string, days: number}}
    */
-  function previousPeriodRange(range) {
+  function previousPeriodRange(range, period) {
     var start = new Date(range.start + 'T00:00:00');
     var end = new Date(range.end + 'T00:00:00');
     var days = Math.round((end - start) / 86400000) + 1;
+    var monthsBack = period === '3months' ? 3 : (period === 'year' ? 12 : 1);
 
-    var prevStart = new Date(start.getFullYear(), start.getMonth() - 1, start.getDate());
+    var prevStart = new Date(start.getFullYear(), start.getMonth() - monthsBack, start.getDate());
     var prevEnd = new Date(prevStart.getTime() + (days - 1) * 86400000);
 
     function toISO(d) {
@@ -893,9 +897,11 @@
     var startDate = new Date(range.start + 'T00:00:00');
     var endDate = new Date(range.end + 'T00:00:00');
 
-    // Сколько полных недель покрывает период (столбцы heatmap)
+    // Сколько полных недель покрывает период (столбцы heatmap).
+    // Баг 7732933: раньше столбцы ограничивались шестью неделями и год
+    // обрывался на первом месяце. Теперь показываем все недели периода.
     var totalDays = Math.max(1, Math.round((endDate - startDate) / 86400000) + 1);
-    var columns = Math.min(6, Math.max(1, Math.ceil(totalDays / 7)));
+    var columns = Math.max(1, Math.ceil(totalDays / 7));
 
     var matrix = [];
     for (var r = 0; r < 7; r++) {
@@ -1013,9 +1019,16 @@
   function comparisonHtml(cmp) {
     var up = cmp.delta > 0;
     var same = cmp.delta === 0;
+    var period = cmp.period || activePeriod;
+    var title = period === '3months'
+      ? 'Сравнить с предыдущими 3 месяцами'
+      : (period === 'year' ? 'Сравнить с прошлым годом' : 'Сравнить с прошлым месяцем');
+    var prevLabel = period === '3months'
+      ? 'Предыдущие 3 месяца'
+      : (period === 'year' ? 'Прошлый год' : 'Прошлый месяц');
 
     return '<div class="stats-section stats-section--pro pro-analytics" data-pro-only="compare">' +
-      '<h2 class="stats-section__title">Сравнить с прошлым месяцем <span class="pro-badge">PRO</span></h2>' +
+      '<h2 class="stats-section__title">' + title + ' <span class="pro-badge">PRO</span></h2>' +
       '<div class="compare-grid">' +
         '<div class="compare-cell">' +
           '<div class="compare-cell__label">Текущий период</div>' +
@@ -1023,7 +1036,7 @@
           '<div class="compare-cell__hint">' + formatDate(cmp.current.start) + ' — ' + formatDate(cmp.current.end) + '</div>' +
         '</div>' +
         '<div class="compare-cell">' +
-          '<div class="compare-cell__label">Прошлый месяц</div>' +
+          '<div class="compare-cell__label">' + prevLabel + '</div>' +
           '<div class="compare-cell__value">' + formatMoney(cmp.before) + '</div>' +
           '<div class="compare-cell__hint">' + formatDate(cmp.previous.start) + ' — ' + formatDate(cmp.previous.end) + '</div>' +
         '</div>' +
@@ -1092,8 +1105,10 @@
 
     return '<div class="stats-section stats-section--pro pro-analytics" data-pro-only="heatmap">' +
       '<h2 class="stats-section__title">Динамика по дням недели <span class="pro-badge">PRO</span></h2>' +
-      '<div class="heatmap" style="--cols:' + data.columns + '">' +
-        rows +
+      '<div class="heatmap-scroll">' +
+        '<div class="heatmap" style="--cols:' + data.columns + '">' +
+          rows +
+        '</div>' +
       '</div>' +
       '<div class="heatmap-legend">' +
         '<span>меньше</span>' +

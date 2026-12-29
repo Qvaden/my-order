@@ -1234,15 +1234,16 @@
     var layoutItemsHtml = layout.map(function (item, idx) {
       var isFirst = idx === 0;
       var isLast = idx === layout.length - 1;
-      return '<div class="home-layout-item" data-layout-block="' + item.id + '">' +
+      return '<div class="home-layout-item' + (item.locked ? ' home-layout-item--locked' : '') + '" data-layout-block="' + item.id + '">' +
         '<div class="home-layout-item__info">' +
-          '<label class="switch" style="margin:0;">' +
+          '<label class="switch" style="margin:0;"' +
+            (item.locked ? ' title="Обязательный блок — всегда отображается" aria-disabled="true"' : '') + '>' +
             '<input type="checkbox" data-layout-toggle="' + item.id + '"' +
               (item.visible ? ' checked' : '') +
               (item.locked ? ' disabled' : '') + '>' +
             '<span class="switch__track" aria-hidden="true"></span>' +
           '</label>' +
-          '<span>' + esc(item.title) + (item.locked ? ' (всегда)' : '') + '</span>' +
+          '<span>' + esc(item.title) + (item.locked ? ' (всегда) <span class="home-layout-item__lock" aria-hidden="true" title="Обязательный блок">🔒</span>' : '') + '</span>' +
         '</div>' +
         '<div class="home-layout-item__actions">' +
           '<button type="button" class="layout-order-btn" data-layout-move="up" data-block-id="' + item.id + '"' +
@@ -1697,7 +1698,10 @@
     var el = getAppEl();
     if (!el) return;
 
-    el.innerHTML = '<header class="page-header">Настройки</header>' +
+    el.innerHTML = '<header class="page-header page-header--settings">' +
+        '<button type="button" class="page-back-btn" data-backup-action="back" aria-label="Назад на главную">← Назад</button>' +
+        '<span>Настройки</span>' +
+      '</header>' +
       settingsProfileCardHtml() +
       settingsNavCapsuleHtml() +
       '<div class="settings-tab-panels">' +
@@ -1734,6 +1738,18 @@
         switchSettingsTab(b.getAttribute('data-settings-tab'));
       });
     });
+
+    /* ---------- Кнопка «Назад» (баг 7732961) ---------- */
+    var backBtn = el.querySelector('[data-backup-action="back"]');
+    if (backBtn) {
+      backBtn.addEventListener('click', function () {
+        if (window.App && window.App.navigate) {
+          window.App.navigate('home');
+        } else {
+          window.location.hash = 'home';
+        }
+      });
+    }
 
     /* ---------- Кнопка экспорта ---------- */
     var expBtn = el.querySelector('[data-backup-action="export"]');

@@ -154,8 +154,10 @@
       .replace(/[<>]/g, '')
       .replace(/\s+/g, ' ')
       .trim()
-      .slice(0, 60);
-    var finalTitle = cleanTitle || 'Новый объект';
+      .slice(0, 32);
+    // Баг 7732896: название только из букв, цифр, пробелов и дефисов.
+    if (!cleanTitle || !/^[A-Za-zА-Яа-яЁё0-9 -]+$/.test(cleanTitle)) { return false; }
+    var finalTitle = cleanTitle;
     // Уникальность названия без учёта регистра и лишних пробелов (баг 7731911)
     var key = finalTitle.toLowerCase();
     var duplicate = list.some(function (item) {
@@ -372,8 +374,11 @@
         '<button type="button" class="chip" data-picon="🔑">🔑 Аренда</button>' +
       '</div>' +
       '<div class="form-group" style="margin-bottom:var(--space-4);">' +
-        '<label class="form-label" for="prop-new-name">Название</label>' +
-        '<input type="text" class="form-input" id="prop-new-name" placeholder="Например: Любимая дача" maxlength="32">' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
+          '<label class="form-label" for="prop-new-name">Название</label>' +
+          '<span class="prop-name-counter" id="prop-name-counter" aria-live="polite">0 / 32</span>' +
+        '</div>' +
+        '<input type="text" class="form-input" id="prop-new-name" placeholder="Например: Любимая дача" maxlength="32" autocomplete="off">' +
         '<div class="form-error" id="prop-name-error" role="alert"></div>' +
       '</div>' +
       '<div style="display:flex;gap:var(--space-2);">' +
@@ -413,15 +418,42 @@
 
     var nameInput = card.querySelector('#prop-new-name');
     var nameError = card.querySelector('#prop-name-error');
+    var nameCounter = card.querySelector('#prop-name-counter');
+    var MAX_PROP_NAME = 32;
+
+    function updateCounter() {
+      var len = nameInput ? nameInput.value.length : 0;
+      if (nameCounter) {
+        nameCounter.textContent = len + ' / ' + MAX_PROP_NAME;
+        nameCounter.classList.toggle('prop-name-counter--limit', len >= MAX_PROP_NAME);
+      }
+      if (len >= MAX_PROP_NAME && nameCounter) {
+        nameCounter.textContent = len + ' / ' + MAX_PROP_NAME + ' · достигнут лимит';
+      }
+    }
+
     if (nameInput) {
       nameInput.addEventListener('input', function () {
         if (nameError) { nameError.textContent = ''; }
+        nameInput.classList.remove('is-invalid');
+        updateCounter();
       });
+      updateCounter();
     }
 
     card.querySelector('#prop-submit-btn').addEventListener('click', function () {
       var title = nameInput ? nameInput.value.replace(/\s+/g, ' ').trim() : '';
-      if (!title) { title = 'Новый объект'; }
+      if (!title || !/^[A-Za-zА-Яа-яЁё0-9 -]+$/.test(title)) {
+        if (nameError) { nameError.textContent = 'Введите корректное название объекта'; }
+        if (nameInput) {
+          nameInput.classList.add('is-invalid');
+          nameInput.focus();
+        }
+        if (window.Personalization && window.Personalization.triggerFeedback) {
+          window.Personalization.triggerFeedback('validation_error');
+        }
+        return;
+      }
       var key = title.toLowerCase();
       var duplicate = getList().some(function (item) {
         return String(item.title || '').replace(/\s+/g, ' ').trim().toLowerCase() === key;
@@ -434,6 +466,9 @@
       if (!addProperty(title, selectedIcon)) {
         if (nameError) { nameError.textContent = 'Не удалось добавить объект'; }
         return;
+      }
+      if (window.Personalization && window.Personalization.triggerFeedback) {
+        window.Personalization.triggerFeedback('created');
       }
       close();
     });

@@ -309,12 +309,13 @@
         }
       }
 
-      /* Дела на сегодня (невыполненные) */
+      /* Дела на сегодня (невыполненные). Баг 7732931: только срок ровно
+         на сегодня, без вчерашних просроченных — как в фильтре «Сегодня». */
       var todayCount = 0;
       for (var j = 0; j < tasks.length; j++) {
         var t = tasks[j];
         if (t.completed || t.isTemplate || t.archived) { continue; }
-        if (t.dueDate && t.dueDate <= isoToday) { todayCount++; }
+        if (t.dueDate && t.dueDate === isoToday) { todayCount++; }
       }
 
       /* Документы: «истекают скоро» — тот же порог, что у списка и баннера.
@@ -341,6 +342,7 @@
          предыдущий месяц и занизило бы срочность. */
       var needReading = 0;
       var overdueReading = 0;
+      var passedReading = 0;
       var thisMonth = isoToday.slice(0, 7);
       var prev = new Date(today.getFullYear(), today.getMonth() - 1, 1);
       var lastMonth = prev.getFullYear() + '-' + String(prev.getMonth() + 1).padStart(2, '0');
@@ -355,7 +357,11 @@
           if (ym === thisMonth) { has = true; }
           if (ym === lastMonth || ym > thisMonth) { had = true; }
         }
-        if (!has) {
+        if (has) {
+          // Баг 7732920: карточка «Передано показаний» считает именно
+          // счётчики с показанием за этот месяц, а не те, что ещё нужно сдать.
+          passedReading++;
+        } else {
           needReading++;
           if (!had) { overdueReading++; }
         }
@@ -370,6 +376,7 @@
         pendingMoney: money,
         expiringCount: expiringCount,
         needReading: needReading,
+        passedReading: passedReading,
         overdueReading: overdueReading,
         metersTotal: meters.length,
         paymentsTotal: payments.length,
@@ -444,18 +451,6 @@
         '</div>' +
       '</div>';
 
-      if (isBrandNew) {
-        setTimeout(function () {
-          showPrivacyConsentModal(function () {
-            showOnboardingTour(false);
-          });
-        }, 350);
-      } else {
-        setTimeout(function () {
-          showPrivacyConsentModal(function () {});
-        }, 350);
-      }
-
       if (window.HomeScore && window.HomeScore.calculate) {
         window.HomeScore.calculate().then(function (scoreData) {
           var sWrap = document.getElementById('home-score-wrap');
@@ -498,7 +493,7 @@
       },
       {
         key: 'meters', cls: 'home-summary--meters',
-        label: 'Передано показаний', value: s.needReading, unit: 'шт.',
+        label: 'Передано показаний', value: s.passedReading || 0, unit: 'шт.',
         hint: 'За этот месяц'
       }
     ];
@@ -932,6 +927,15 @@
       return;
     }
 
+    // Баг 7732940: при переходе на другой экран прокрутка начинается сверху,
+    // а не остаётся на позиции предыдущей вкладки.
+    if (lastRenderedRoute !== sectionName) {
+      lastRenderedRoute = sectionName;
+      try { window.scrollTo(0, 0); } catch (e) {}
+      if (document.documentElement) { document.documentElement.scrollTop = 0; }
+      if (document.body) { document.body.scrollTop = 0; }
+    }
+
     /* Этап 12.5: данные закрыты PIN — рендер не запускаем вовсе.
        Оверлей и так перекрывает экран, но рисовать под него платежи и
        счётчики нельзя: их видно в DevTools и через экранную лупу, а
@@ -1275,14 +1279,7 @@
           return false;
         }).then(function (handled) {
           if (handled) { return; }
-          // Если был отложенный рендер — выполняем его
-          if (pendingRoute) {
-            renderSection(pendingRoute);
-            pendingRoute = null;
-          } else {
-            // Иначе рендерим текущий маршрут
-            renderSection(getCurrentRoute());
-          }
+          startFirstRender();
         });
 
         /* Этап 12.6: напоминания старруем ПОСЛЕ первого рисования экрана.
@@ -1324,6 +1321,93 @@
 
   /** @type {?Promise<boolean>} текущая проверка согласия в VK (без дублей) */
   var privacyCheckPromise = null;
+
+  /** @type {?string} последний отрисованный маршрут (для сброса прокрутки) */
+  var lastRenderedRoute = null;
+
+  /**
+   * Читает/проверяет локальные и VK-флаги первого запуска. Синхронный путь
+   * (флаги уже стоят) возвращает результат сразу, чтобы не задерживать рендер.
+   * @returns {{privacyOk: boolean, tourOk: boolean, pending: ?Promise<void>}}
+   */
+  function readFirstRunGate() {
+    var privacyOk = false;
+    var tourOk = false;
+    try {
+      privacyOk = localStorage.getItem(PRIVACY_KEY) === '1';
+      tourOk = localStorage.getItem('myorder_onboarding_done') === '1';
+    } catch (e) {}
+    if (privacyOk && tourOk) {
+      return { privacyOk: true, tourOk: true, pending: null };
+    }
+    var vkReady = window.VK && window.VK.isVK && window.VK.isVK() &&
+      typeof window.VK.storageGet === 'function';
+    if (!vkReady) {
+      return { privacyOk: privacyOk, tourOk: tourOk, pending: null };
+    }
+    var checks = [];
+    if (!privacyOk) {
+      checks.push(window.VK.storageGet(PRIVACY_KEY).then(function (v) {
+        if (v === '1') {
+          privacyOk = true;
+          try { localStorage.setItem(PRIVACY_KEY, '1'); } catch (e) {}
+        }
+      }).catch(function () {}));
+    }
+    if (!tourOk) {
+      checks.push(window.VK.storageGet('myorder_onboarding_done').then(function (v) {
+        if (v === '1') {
+          tourOk = true;
+          try { localStorage.setItem('myorder_onboarding_done', '1'); } catch (e) {}
+        }
+      }).catch(function () {}));
+    }
+    return {
+      privacyOk: privacyOk,
+      tourOk: tourOk,
+      pending: Promise.all(checks).then(function () {
+        return { privacyOk: privacyOk, tourOk: tourOk };
+      })
+    };
+  }
+
+  /**
+   * Баг 7733325: первый запуск не должен мелькать главным экраном до
+   * онбординга. Поэтому сначала показываем согласие/онбординг поверх
+   * скелетона загрузки и только затем рисуем раздел.
+   */
+  function startFirstRender() {
+    function renderFirst() {
+      if (pendingRoute) {
+        renderSection(pendingRoute);
+        pendingRoute = null;
+      } else {
+        renderSection(getCurrentRoute());
+      }
+    }
+    function proceed(gate) {
+      function afterPrivacy() {
+        if (!gate.tourOk) {
+          showOnboardingTour(false, renderFirst);
+        } else {
+          renderFirst();
+        }
+      }
+      if (!gate.privacyOk) {
+        paintPrivacyConsentModal(afterPrivacy);
+      } else {
+        afterPrivacy();
+      }
+    }
+    var gate = readFirstRunGate();
+    if (!gate.pending) {
+      proceed(gate);
+      return;
+    }
+    gate.pending.then(function (resolved) {
+      proceed(resolved || gate);
+    });
+  }
 
   /**
    * Читает согласие из VK Storage — серверного хранилища пользователя,
@@ -1397,6 +1481,7 @@
    */
   function paintPrivacyConsentModal(onAccepted) {
     if (document.querySelector('.onboarding-overlay') || document.querySelector('.modal-overlay')) {
+      if (typeof onAccepted === 'function') onAccepted();
       return;
     }
 
@@ -1464,12 +1549,15 @@
    * Короткий 3-шаговый тур знакомства с функциями при первом запуске.
    * @param {boolean} [force] — открыть принудительно (из настроек или по кнопке)
    */
-  function showOnboardingTour(force) {
+  function showOnboardingTour(force, onShown) {
+    function notifyShown() {
+      if (typeof onShown === 'function') { onShown(); }
+    }
     var localDone = false;
     try {
       localDone = localStorage.getItem('myorder_onboarding_done') === '1';
     } catch (e) {}
-    if (!force && localDone) { return; }
+    if (!force && localDone) { notifyShown(); return; }
 
     // После очистки кеша / на новом устройстве факт прохождения тура
     // подтягиваем из VK Storage (баг 7731832).
@@ -1478,6 +1566,7 @@
       window.VK.storageGet('myorder_onboarding_done').then(function (value) {
         if (value === '1') {
           try { localStorage.setItem('myorder_onboarding_done', '1'); } catch (e) {}
+          notifyShown();
           return;
         }
         paintOnboarding();
@@ -1488,6 +1577,7 @@
 
     function paintOnboarding() {
       if (document.querySelector('.onboarding-overlay') || document.querySelector('.modal-overlay')) {
+        notifyShown();
         return;
       }
 
@@ -1551,7 +1641,9 @@
             (idx > 0
               ? '<button type="button" class="btn btn--secondary" data-tour-action="back">← Назад</button>'
               : '') +
-            '<button type="button" class="btn btn--secondary" data-tour-action="skip">Пропустить</button>' +
+            (!isLast
+              ? '<button type="button" class="btn btn--secondary" data-tour-action="skip">Пропустить</button>'
+              : '') +
             '<button type="button" class="btn btn--primary" data-tour-action="next">' +
               (isLast ? 'Начать работу' : 'Далее →') +
             '</button>' +
@@ -1591,6 +1683,7 @@
       requestAnimationFrame(function () {
         overlay.classList.add('is-open');
       });
+      notifyShown();
     }
   }
 

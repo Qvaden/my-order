@@ -415,6 +415,7 @@
         '</label>' +
         '<input class="form-input" id="tariff-' + item.key + '" name="' + item.key + '" ' +
           'type="text" inputmode="decimal" value="' + String(val).replace('.', ',') + '">' +
+        '<div class="form-error" id="e-tariff-' + item.key + '" role="alert"></div>' +
       '</div>';
     }).join('');
 
@@ -434,15 +435,38 @@
       card.querySelector('[data-tariff-cancel]').addEventListener('click', close);
       card.querySelector('#tariffs-form').addEventListener('submit', function (e) {
         e.preventDefault();
+        // Баг 7732935: проверяем каждое поле до сохранения. Отрицательное
+        // или некорректное значение не должно молча игнорироваться с тостом
+        // «сохранено» — форма остаётся открытой и показывает ошибку у поля.
         var patch = {};
+        var hasErrors = false;
         TARIFF_META.forEach(function (item) {
           var inp = card.querySelector('[name="' + item.key + '"]');
-          if (inp) { patch[item.key] = inp.value; }
+          var errEl = card.querySelector('#e-tariff-' + item.key);
+          if (!inp) { return; }
+          var parsed = parseMoneyInput(inp.value);
+          if (parsed === null) {
+            inp.classList.add('is-invalid');
+            if (errEl) { errEl.textContent = 'Введите неотрицательное число, например 61,90'; }
+            hasErrors = true;
+            return;
+          }
+          inp.classList.remove('is-invalid');
+          if (errEl) { errEl.textContent = ''; }
+          patch[item.key] = parsed;
         });
+        if (hasErrors) { return; }
         setTariffs(patch);
         toast('Тарифы ЖКХ сохранены', 'success');
         close();
         if (typeof onSaved === 'function') { onSaved(); }
+      });
+      Array.prototype.forEach.call(card.querySelectorAll('#tariffs-form .form-input'), function (inp) {
+        inp.addEventListener('input', function () {
+          inp.classList.remove('is-invalid');
+          var errEl = card.querySelector('#e-tariff-' + inp.getAttribute('name'));
+          if (errEl) { errEl.textContent = ''; }
+        });
       });
     });
   }
@@ -986,8 +1010,13 @@
       if (!p) { continue; }
       var frequency = String(p.frequency || '');
       var isSubCategory = String(p.category || '') === 'Подписки';
-      var isRecurringService = (Boolean(p.recurring) || (frequency && frequency !== 'once')) &&
-        String(p.category || '') !== 'ЖКХ';
+      var recurringFlag = Boolean(p.recurring) ||
+        (typeof p.recurring === 'string' && p.recurring !== '' && p.recurring !== 'none' && p.recurring !== 'false');
+      var hasFrequency = Boolean(frequency) && frequency !== 'once' && frequency !== 'none';
+      // Баг 7732946: инспектор учитывает любой регулярный платёж с
+      // периодичностью, независимо от категории (Интернет, коммунальные и т.д.),
+      // включая шаблоны повторяющихся платежей.
+      var isRecurringService = recurringFlag || hasFrequency || Boolean(p.isTemplate);
 
       if (!isSubCategory && !isRecurringService) { continue; }
 
@@ -1002,7 +1031,7 @@
           date: p.date,
           status: p.status,
           category: p.category || 'Подписки',
-          frequency: frequency || 'monthly'
+          frequency: (hasFrequency ? frequency : 'monthly')
         };
       }
 
@@ -1028,7 +1057,9 @@
       subs.push(item);
       // Буга 7731988: ежеквартальный платёж — это 1/3 суммы в месяц,
       // ежегодный — 1/12. Раньше любой повтор считался ежемесячным.
-      var divisor = item.frequency === 'quarterly' ? 3 : (item.frequency === 'yearly' ? 12 : 1);
+      var freqNorm = String(item.frequency || '').toLowerCase();
+      var divisor = (freqNorm === 'quarterly' || freqNorm === 'quarter' || freqNorm === 'quarterly_month') ? 3
+        : ((freqNorm === 'yearly' || freqNorm === 'year' || freqNorm === 'annual') ? 12 : 1);
       item.monthlyKopecks = item.amount / divisor;
       monthlyKopecks += item.monthlyKopecks;
     });

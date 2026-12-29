@@ -203,7 +203,12 @@
    * @param {number} [reminderDays] — используется только для баннера, не для статуса
    * @returns {{status: string, color: string, text: string, tone: string}}
    */
-  function getStatus(expiryDate, reminderDays) {
+  function getStatus(expiryDate, reminderDays, issuedDate) {
+    // Баг 7732937: документ с будущей датой выдачи ещё не действует и не
+    // должен считаться активным до наступления этой даты.
+    if (issuedDate && isValidIsoDate(issuedDate) && issuedDate > todayISO()) {
+      return { status: 'pending', tone: 'neutral', color: 'var(--color-text-secondary)', text: 'Ещё не выдан' };
+    }
     if (!expiryDate) {
       return { status: 'active', tone: 'ok', color: 'var(--color-success)', text: 'Активен' };
     }
@@ -356,10 +361,11 @@
           return isExpiringSoon(d, DEFAULT_REMINDER);
         }
         if (activeFilter === 'active') {
+          if (d.issuedDate && isValidIsoDate(d.issuedDate) && d.issuedDate > todayISO()) { return false; }
           if (isExpiringSoon(d, DEFAULT_REMINDER)) { return false; }
           return !(d.expiryDate && getDaysUntil(d.expiryDate) < 0);
         }
-        return getStatus(d.expiryDate, d.reminderDays).status === activeFilter;
+        return getStatus(d.expiryDate, d.reminderDays, d.issuedDate).status === activeFilter;
       });
     }
 
@@ -500,7 +506,7 @@
    */
   function documentCardHtml(doc) {
     var cat = getCategoryColor(doc.category);
-    var status = getStatus(doc.expiryDate, doc.reminderDays);
+    var status = getStatus(doc.expiryDate, doc.reminderDays, doc.issuedDate);
     var days = getDaysUntil(doc.expiryDate);
 
     // Индикатор даты окончания с цветом по близости истечения
@@ -780,7 +786,8 @@
   function refreshStatusDisplay(card) {
     var box = card.querySelector('#status-box');
     var expiry = card.querySelector('[name="expiryDate"]').value;
-    var status = getStatus(expiry || null, DEFAULT_REMINDER);
+    var issued = card.querySelector('[name="issuedDate"]').value;
+    var status = getStatus(expiry || null, DEFAULT_REMINDER, issued || null);
     box.innerHTML = 'Статус: <strong style="color: ' + status.color + ';">' +
       esc(status.text) + '</strong>';
     box.className = 'doc-status-display doc-status-display--' + status.status + ' mb-4';
@@ -854,6 +861,12 @@
     card.querySelector('[name="expiryDate"]').addEventListener('change', function () {
       refreshStatusDisplay(card);
     });
+    var issuedDateInput = card.querySelector('[name="issuedDate"]');
+    if (issuedDateInput) {
+      issuedDateInput.addEventListener('change', function () {
+        refreshStatusDisplay(card);
+      });
+    }
 
     card.querySelector('[data-action="cancel"]').addEventListener('click', close);
 

@@ -30,6 +30,16 @@ const watch = (p) => {
 /** Чистый (без мока) контекст для VK-сценариев. */
 async function vkContext(mode) {
   const c = await browser.newContext({ viewport: { width: 375, height: 812 }, hasTouch: true });
+  await c.addInitScript(() => {
+    try {
+      if (!localStorage.getItem('myorder_privacy_accepted')) {
+        localStorage.setItem('myorder_privacy_accepted', '1');
+      }
+      if (!localStorage.getItem('myorder_onboarding_done')) {
+        localStorage.setItem('myorder_onboarding_done', '1');
+      }
+    } catch (e) {}
+  });
   const p = await c.newPage();
   watch(p);
   await emulateVK(p, mode);

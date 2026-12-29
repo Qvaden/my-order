@@ -239,6 +239,10 @@
     playTone(523.25, 659.25, 0.18); // мягкий восходящий chime C5 -> E5
   }
 
+  function playTapSound() {
+    playTone(880, 660, 0.06); // короткий тихий клик для обычных действий
+  }
+
   function playAlertSound() {
     playTone(349.23, 293.66, 0.22); // мягкое предупреждение F4 -> D4
   }
@@ -275,22 +279,30 @@
 
   /**
    * Вызов тактильного и звукового отклика при ключевых событиях.
-   * @param {'task_done'|'payment_saved'|'validation_error'} type
+   * Баг 7732941: отклик работает для всех действий (тап, навигация,
+   * создание/сохранение), а не только для нескольких вызовов сохранения.
+   * @param {'tap'|'nav'|'created'|'task_done'|'payment_saved'|'validation_error'} [type]
    */
   function triggerFeedback(type) {
-    if (!isPro()) { return; }
+    type = type || 'tap';
+    var isError = type === 'validation_error' || type === 'error';
+    var isTap = type === 'tap' || type === 'nav';
 
     if (cachedHaptics) {
-      if (type === 'validation_error') {
+      if (isError) {
         triggerVibrate('error');
+      } else if (isTap) {
+        triggerVibrate('light');
       } else {
         triggerVibrate('success');
       }
     }
 
     if (cachedSound) {
-      if (type === 'validation_error') {
+      if (isError) {
         playAlertSound();
+      } else if (isTap) {
+        playTapSound();
       } else {
         playSuccessSound();
       }
@@ -334,12 +346,9 @@
   }
 
   function setHapticsEnabled(enabled) {
-    if (!isPro()) {
-      toast('Тактильный отклик доступен только в PRO', 'error');
-      return Promise.resolve({ ok: false, message: 'Только в PRO' });
-    }
     cachedHaptics = Boolean(enabled);
     lsSet('haptics', cachedHaptics ? '1' : '0');
+    if (cachedHaptics) { triggerVibrate('light'); }
     return writeSetting(SET_HAPTICS, cachedHaptics).then(function () {
       dispatchChanged('haptics');
       return { ok: true, haptics: cachedHaptics };
@@ -347,13 +356,12 @@
   }
 
   function setSoundEnabled(enabled) {
-    if (!isPro()) {
-      toast('Звуковые эффекты доступны только в PRO', 'error');
-      return Promise.resolve({ ok: false, message: 'Только в PRO' });
-    }
     cachedSound = Boolean(enabled);
     lsSet('sound', cachedSound ? '1' : '0');
-    if (cachedSound) { getAudioContext(); }
+    if (cachedSound) {
+      getAudioContext();
+      playTapSound();
+    }
     return writeSetting(SET_SOUND, cachedSound).then(function () {
       dispatchChanged('sound');
       return { ok: true, sound: cachedSound };
@@ -694,6 +702,28 @@
     cachedSound = lsGet('sound') === '1';
 
     applyAll();
+
+    // Глобальный отклик на действия пользователя (баг 7732941): кнопки,
+    // вкладки навигации, чипы, переключатели, выборы в формах и т.п.
+    if (!document.__myorderFeedbackBound) {
+      document.__myorderFeedbackBound = true;
+      document.addEventListener('click', function (e) {
+        var t = e.target;
+        if (!t || !t.closest) { return; }
+        if (t.closest('input, textarea, select')) { return; }
+        var ctrl = t.closest('button, a[href], [role="button"], .nav-bottom__item, .chip, .home-summary, .quick-panel__item, .property-menu-item, .font-size-btn, .accent-swatch, .palette-swatch-circle, .emoji-btn');
+        if (!ctrl) { return; }
+        if (ctrl.disabled || ctrl.getAttribute('aria-disabled') === 'true') { return; }
+        triggerFeedback('tap');
+      }, true);
+      document.addEventListener('change', function (e) {
+        var t = e.target;
+        if (!t || !t.matches) { return; }
+        if (t.matches('select, input[type="checkbox"], input[type="radio"]')) {
+          triggerFeedback('tap');
+        }
+      }, true);
+    }
 
     if (!window.DB) { return Promise.resolve(); }
 

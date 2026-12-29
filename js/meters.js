@@ -153,6 +153,28 @@
   }
 
   /**
+   * Проверяет, что единица измерения подходит типу счётчика.
+   * Для воды/газа — м³, для электричества — кВт·ч; допускаем варианты
+   * написания (м3, kWh, кВт*ч) и не пропускаем мусор вроде «кВт·ч2222».
+   * @param {string} type
+   * @param {string} unit
+   * @returns {boolean}
+   */
+  function isValidUnitForType(type, unit) {
+    var normalized = String(unit || '').toLowerCase()
+      .replace(/\s+/g, '')
+      .replace(/\u00B3/g, '3')
+      .replace(/[.\u00B7\u2022*^]/g, '');
+    if (type === 'electricity') {
+      return normalized === 'квтч' || normalized === 'kwh' || normalized === 'kwth';
+    }
+    if (type === 'cold' || type === 'hot' || type === 'gas') {
+      return normalized === 'м3' || normalized === 'm3' || normalized === 'кубм';
+    }
+    return true;
+  }
+
+  /**
    * Итоговая единица конкретного счётчика: сохранённая или по типу.
    * @param {Object} meter
    * @returns {string}
@@ -218,8 +240,12 @@
   function formatConsumption(value, unitOrType) {
     if (typeof value !== 'number' || isNaN(value)) { return '—'; }
     var unit = typeConfig(unitOrType) ? getTypeUnit(unitOrType) : (unitOrType || '');
-    var sign = value > 0 ? '+' : '';
-    return sign + formatNumber(value) + (unit ? ' ' + unit : '');
+    // Баг 7732890: 112.1 - 111.5 в двоичной арифметике даёт
+    // 0.5999999999999943. Округляем до тысячных, чтобы убрать хвост.
+    var rounded = Math.round((value + (value >= 0 ? 1 : -1) * Number.EPSILON) * 1000) / 1000;
+    if (rounded === 0) { rounded = 0; }
+    var sign = rounded > 0 ? '+' : '';
+    return sign + formatNumber(rounded) + (unit ? ' ' + unit : '');
   }
 
   /**
@@ -780,7 +806,13 @@
       }
     }
 
-    if (unit.length > 10) { fail('unit', 'Не длиннее 10 символов'); }
+    if (unit.length > 10) {
+      fail('unit', 'Не длиннее 10 символов');
+    } else if (type !== 'other' && !isValidUnitForType(type, unit)) {
+      // Баг 7732857: единица измерения должна соответствовать типу счётчика.
+      var expected = getTypeUnit(type);
+      fail('unit', 'Для этого типа счётчика укажите «' + expected + '»');
+    }
 
     if (!ok) { return null; }
 

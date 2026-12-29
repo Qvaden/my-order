@@ -37,6 +37,20 @@ export async function open(opts = {}) {
   });
   const page = await ctx.newPage();
 
+  // Тесты по умолчанию проверяют возвращающегося пользователя: согласие с
+  // политикой и онбординг уже пройдены (как в resetAll). Иначе гейт первого
+  // запуска (баг 7733325) не рисует раздел до принятия политики.
+  await ctx.addInitScript(() => {
+    try {
+      if (!localStorage.getItem('myorder_privacy_accepted')) {
+        localStorage.setItem('myorder_privacy_accepted', '1');
+      }
+      if (!localStorage.getItem('myorder_onboarding_done')) {
+        localStorage.setItem('myorder_onboarding_done', '1');
+      }
+    } catch (e) {}
+  });
+
   const bad = [];
   page.on('console', (m) => {
     const t = m.type();

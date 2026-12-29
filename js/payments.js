@@ -141,6 +141,26 @@
   }
 
   /**
+   * Строгая проверка ISO-даты YYYY-MM-DD с учётом длины месяца.
+   * Баг 7732856: new Date('2026-02-31') молча превращается в 3 марта.
+   * @param {*} value
+   * @returns {boolean}
+   */
+  function isValidIsoDate(value) {
+    if (typeof value !== 'string') { return false; }
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+    if (!m) { return false; }
+    var year = Number(m[1]);
+    var month = Number(m[2]);
+    var day = Number(m[3]);
+    if (month < 1 || month > 12 || day < 1 || day > 31) { return false; }
+    var check = new Date(year, month - 1, day);
+    return check.getFullYear() === year &&
+      check.getMonth() === month - 1 &&
+      check.getDate() === day;
+  }
+
+  /**
    * Сегодняшняя дата как YYYY-MM-DD — значение для input[type=date] и ISO-поля БД.
    * @returns {string}
    */
@@ -828,7 +848,9 @@
 
     var title = card.querySelector('[name="title"]').value.trim();
     var rawAmount = card.querySelector('[name="amount"]').value.trim();
-    var date = card.querySelector('[name="date"]').value;
+    var dateInput = card.querySelector('[name="date"]');
+    var date = dateInput.value;
+    var dateBadInput = Boolean(dateInput.validity && dateInput.validity.badInput);
     var category = card.querySelector('[name="category"]').value;
     var frequency = card.querySelector('[name="frequency"]').value;
     var status = card.querySelector('#f-paid').checked ? 'paid' : 'pending';
@@ -867,10 +889,12 @@
       }
     }
 
-    if (!date) {
+    if (dateBadInput) {
+      fail('date', 'Введите существующую дату');
+    } else if (!date) {
       fail('date', 'Выберите дату оплаты');
-    } else if (isNaN(new Date(date).getTime())) {
-      fail('date', 'Некорректная дата');
+    } else if (!isValidIsoDate(date)) {
+      fail('date', 'Введите существующую дату');
     }
 
     if (!category) {

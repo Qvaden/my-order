@@ -8039,3 +8039,189 @@ body.modal-open {
 html {
   --keyboard-inset: 0px;
 }
+
+/* ============================================================
+   Волна 5: точечные исправления из нового отчёта VK Testers
+   ============================================================ */
+
+/* 7732933: тепловая карта за год прокручивается по горизонтали,
+   а не сжимается в шесть недель */
+.heatmap-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  max-width: 100%;
+  padding-bottom: 4px;
+}
+.heatmap-scroll .heatmap {
+  min-width: calc(34px + var(--cols, 6) * 27px);
+}
+
+/* 7732958: заблокированный тумблер «Быстрые действия (всегда)» выглядит
+   выключенным/неактивным, с замком и подсказкой */
+.home-layout-item--locked .switch {
+  cursor: not-allowed;
+}
+.home-layout-item--locked .switch input:disabled + .switch__track {
+  background: var(--color-border);
+  opacity: 0.55;
+  filter: grayscale(1);
+  cursor: not-allowed;
+}
+.home-layout-item--locked .switch input:disabled + .switch__track::after {
+  transform: translateX(22px);
+  opacity: 0.75;
+}
+.home-layout-item__lock {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  margin-left: 2px;
+}
+
+/* 7732961: кнопка «Назад» в шапке настроек */
+.page-header--settings {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+.page-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font-family: var(--font-family);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.page-back-btn:hover {
+  background: var(--tint-primary);
+  color: var(--color-primary);
+}
+
+/* 7732897: счётчик символов в названии объекта */
+.prop-name-counter {
+  font-size: var(--fs-xs);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+.prop-name-counter--limit {
+  color: var(--color-warning);
+  font-weight: var(--fw-semibold);
+}
+
+/* 7732937: бейдж документа, который ещё не выдан */
+.status-badge--pending {
+  background: var(--tint-neutral);
+  color: var(--color-text-secondary);
+}
+
+/* 7732957: кнопки онбординга не переносятся по буквам */
+.onboarding-actions {
+  flex-wrap: wrap;
+}
+.onboarding-actions .btn {
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: normal;
+  flex: 1 1 auto;
+}
+@media (max-width: 480px) {
+  .onboarding-actions {
+    flex-direction: column;
+  }
+  .onboarding-actions .btn {
+    width: 100%;
+    flex: 0 0 auto;
+  }
+}
+
+/* 7732918: модалка политики и онбординг полностью помещаются на экране
+   при увеличенном системном шрифте и всегда центрированы */
+.onboarding-overlay {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100vw;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 12px;
+}
+.onboarding-card {
+  box-sizing: border-box;
+  min-width: 0;
+  width: min(100%, 390px);
+  max-width: min(390px, 100%);
+  max-height: calc(100vh - 24px);
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  margin: auto;
+}
+.onboarding-card__step,
+.onboarding-card__icon,
+.onboarding-card__title,
+.onboarding-card__desc,
+.onboarding-dots,
+.onboarding-actions,
+.consent-check,
+.consent-links {
+  min-width: 0;
+  max-width: 100%;
+}
+.onboarding-card__title,
+.onboarding-card__desc,
+.consent-check,
+.consent-links a {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+html[data-font-size="xlarge"] .onboarding-card {
+  padding: 18px 14px 16px;
+}
+html[data-font-size="xlarge"] .onboarding-card__title {
+  font-size: 18px;
+}
+html[data-font-size="xlarge"] .onboarding-card__desc {
+  font-size: 13px;
+}
+html[data-font-size="xlarge"] .onboarding-card__icon {
+  font-size: 36px;
+  margin-bottom: 8px;
+}
+@media (max-height: 600px) {
+  .onboarding-card {
+    padding: 18px 16px 16px;
+  }
+  .onboarding-card__icon {
+    font-size: 34px;
+    margin-bottom: 8px;
+  }
+}
+
+/* 7732959: подписи нижнего меню не обрезаются многоточием */
+.nav-bottom__item span {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  max-width: 100%;
+  line-height: 1.1;
+  word-break: keep-all;
+  hyphens: none;
+}
+@media (max-width: 480px) {
+  .nav-bottom__item span {
+    font-size: clamp(9px, 2.8vw, 11px);
+    letter-spacing: -0.02em;
+  }
+}
+@media (min-width: 600px) {
+  .nav-bottom__item span {
+    white-space: nowrap;
+  }
+}
