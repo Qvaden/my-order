@@ -197,8 +197,10 @@
    * @returns {string}
    */
   function myUserId() {
-    var vk = window.VK && typeof window.VK.user === 'function' ? window.VK.user() : null;
-    if (vk && (vk.id || vk.user_id)) { return 'vk_' + (vk.id || vk.user_id); }
+    // Только проверенный VK ID (из VKWebAppGetUserInfo), не из URL:
+    // vk_user_id в строке запуска можно подделать (отчёт 7732014).
+    var vkId = window.VK && typeof window.VK.userId === 'function' ? window.VK.userId() : null;
+    if (vkId) { return 'vk_' + vkId; }
 
     var cached = lsGet(KEY_LOCAL_UID);
     if (cached) { return cached; }
@@ -529,8 +531,23 @@
      8. ТРАНСПОРТ ОБЩЕГО ФАЙЛА
      ================================================================ */
 
+  /**
+   * @returns {boolean} кросс-доменный iframe (мини-приложение VK), где
+   * File System Access API запрещён браузером (отчёт 7732041).
+   */
+  function inCrossOriginFrame() {
+    try {
+      if (window.self === window.top) { return false; }
+      void window.top.location.href;
+      return false;
+    } catch (err) {
+      return true;
+    }
+  }
+
   /** @returns {boolean} доступен ли File System Access API с записью */
   function fsaaSupported() {
+    if (inCrossOriginFrame()) { return false; }
     return typeof window.showSaveFilePicker === 'function' &&
            typeof window.showOpenFilePicker === 'function';
   }
@@ -580,7 +597,10 @@
    */
   function obtainFamilyFile(forceNew) {
     if (!fsaaSupported()) {
-      return Promise.reject(new Error('Браузер не поддерживает выбор файла.'));
+      var reason = inCrossOriginFrame()
+        ? 'В приложении ВКонтакте выбор общего файла недоступен. Откройте приложение в браузере (vk.com/app54889953), чтобы выбрать файл семьи в облачной папке.'
+        : 'Браузер не поддерживает выбор файла. Откройте приложение в современном браузере (Chrome, Edge, Opera).';
+      return Promise.reject(new Error(reason));
     }
     if (familyFileHandle && !forceNew) {
       return ensurePermission(familyFileHandle, 'readwrite').then(function (ok) {
@@ -623,6 +643,9 @@
     if (familyFileHandle) { return { channel: 'file', label: 'Общий файл выбран: ' + (familyFileHandle.name || '') }; }
     if (fsaaSupported()) { return { channel: 'file', label: 'Нужно один раз выбрать общий файл в облачной папке' }; }
     if (httpChannelAvailable()) { return { channel: 'http', label: 'Локальный режим разработки' }; }
+    if (inCrossOriginFrame()) {
+      return { channel: 'none', label: 'В приложении ВКонтакте общий файл недоступен — откройте приложение в браузере' };
+    }
     return { channel: 'none', label: 'Браузер не даёт общий файл — синхронизация недоступна' };
   }
 
@@ -836,6 +859,32 @@
    * @param {boolean} [options.dryRun] — только посчитать, не писать
    * @returns {Promise<{added: number, updated: number, deleted: number, skipped: number, conflicts: number}>}
    */
+  /**
+   * Санитизация текстовых полей чужой записи из общего файла: угловые
+   * скобки убираем, длину ограничиваем (Stored XSS, отчёты 7731990/7732004).
+   * @param {Object} rec @returns {Object}
+   */
+  function sanitizeRemoteRecord(rec) {
+    if (!rec || typeof rec !== 'object' || Array.isArray(rec)) { return rec; }
+    var limits = {
+      authorName: 80, title: 200, name: 200, description: 2000, note: 2000,
+      category: 80, unit: 40, type: 40, icon: 16
+    };
+    var keys = Object.keys(limits);
+    var copy = null;
+    for (var i = 0; i < keys.length; i++) {
+      var f = keys[i];
+      if (typeof rec[f] === 'string' && /[<>]/.test(rec[f])) {
+        if (!copy) { copy = Object.assign({}, rec); }
+        copy[f] = rec[f].replace(/[<>]/g, '').slice(0, limits[f]);
+      } else if (typeof rec[f] === 'string' && rec[f].length > limits[f]) {
+        if (!copy) { copy = Object.assign({}, rec); }
+        copy[f] = rec[f].slice(0, limits[f]);
+      }
+    }
+    return copy || rec;
+  }
+
   function mergeRemote(payload, options) {
     options = options || {};
 
@@ -875,7 +924,7 @@
         var remoteByUid = {};
         var remote = Array.isArray(payload.data[store]) ? payload.data[store] : [];
         remote.forEach(function (rec) {
-          if (rec && rec.uid) { remoteByUid[rec.uid] = rec; }
+          if (rec && rec.uid) { remoteByUid[rec.uid] = sanitizeRemoteRecord(rec); }
           else { stats.skipped++; }
         });
 

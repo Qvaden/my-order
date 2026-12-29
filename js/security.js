@@ -36,6 +36,9 @@
   /** @const {string} ключ localStorage с записью PIN */
   var PIN_KEY = 'myorder_pin';
 
+  /** @const {string} ключ VK Storage для синхронизации PIN между устройствами */
+  var PIN_VK_KEY = 'myorder_pin_cloud';
+
   /** @const {string} ключ sessionStorage: текущая сессия разблокирована */
   var UNLOCK_KEY = 'myorder_pin_unlocked';
 
@@ -102,6 +105,70 @@
     } catch (err) {
       return null;
     }
+  }
+
+  /**
+   * Пишет запись PIN (или пустую строку — PIN снят) в VK Storage.
+   * Хранилище серверное и привязано к VK ID, поэтому PIN появляется на
+   * всех устройствах пользователя и переживает очистку кеша (отчёты
+   * VK Testers 7731968, 7731971). Сам PIN не хранится — только хэш с солью.
+   */
+  function writeCloudPin() {
+    if (!window.VK || typeof window.VK.storageSet !== 'function') { return; }
+    var payload = '';
+    var rec = readPinRecord();
+    if (rec) {
+      payload = JSON.stringify({
+        record: rec,
+        recovery: lsGet(RECOVERY_KEY) || null
+      });
+    }
+    try {
+      Promise.resolve(window.VK.storageSet(PIN_VK_KEY, payload)).catch(function () {});
+    } catch (err) { /* хранилище VK недоступно — локальный PIN продолжает работать */ }
+  }
+
+  /**
+   * Подтягивает PIN из VK Storage при запуске, если локально его нет,
+   * и наоборот — выгружает локальный PIN, если в облаке записи ещё нет.
+   */
+  function pullCloudPin() {
+    if (!window.VK || typeof window.VK.storageGet !== 'function') { return; }
+    try {
+      Promise.resolve(window.VK.storageGet(PIN_VK_KEY)).then(function (raw) {
+        if (raw === null || raw === undefined) {
+          // В облаке записи ещё не было: синхронизируем локальный PIN
+          if (readPinRecord()) { writeCloudPin(); }
+          return;
+        }
+        if (raw === '') {
+          // PIN явно снят на другом устройстве — убираем локальный
+          // и снимаем оверлей, если он успел появиться до ответа VK
+          if (readPinRecord()) {
+            lsRemove(PIN_KEY);
+            lsRemove(RECOVERY_KEY);
+            lsRemove(LOCKUNTIL_KEY);
+            unlock();
+          }
+          return;
+        }
+
+        var data;
+        try { data = JSON.parse(raw); } catch (err) { return; }
+        if (!data || !data.record ||
+            typeof data.record.hash !== 'string' ||
+            typeof data.record.alg !== 'string') { return; }
+
+        var local = readPinRecord();
+        var cloudAt = String(data.record.setAt || '');
+        var localAt = local ? String(local.setAt || '') : '';
+        if (!local || cloudAt > localAt) {
+          lsSet(PIN_KEY, JSON.stringify(data.record));
+          if (data.recovery) { lsSet(RECOVERY_KEY, String(data.recovery)); }
+          if (shouldLock()) { lock(); }
+        }
+      }).catch(function () {});
+    } catch (err) { /* ignore */ }
   }
 
   /* ================================================================
@@ -217,13 +284,38 @@
 
   /**
    * Устанавливает PIN. Валидация — жёсткая: ровно 4 цифры.
+   * Если PIN уже установлен, смена требует текущий PIN: иначе вызов
+   * window.Security.setPin('0000') из консоли просто перехватывал бы
+   * защиту (отчёт VK Testers 7731868).
    * @param {string} pin
+   * @param {string} [currentPin] — текущий PIN при смене
    * @returns {Promise<{ok: boolean, message: string}>}
    */
-  function setPin(pin) {
+  function setPin(pin, currentPin) {
     var err = validatePin(pin);
     if (err) { return Promise.resolve({ ok: false, message: err }); }
 
+    if (isPinSet()) {
+      if (!currentPin) {
+        return Promise.resolve({ ok: false, message: 'Сначала введите текущий PIN, чтобы сменить его.' });
+      }
+      return verify(currentPin).then(function (res) {
+        if (!res.ok) {
+          return { ok: false, message: res.message || 'Неверный текущий PIN.' };
+        }
+        return persistNewPin(pin);
+      });
+    }
+
+    return persistNewPin(pin);
+  }
+
+  /**
+   * Считает новый хэш и сохраняет его локально + в VK Storage.
+   * @param {string} pin
+   * @returns {Promise<{ok: boolean, message: string}>}
+   */
+  function persistNewPin(pin) {
     var salt = randomSalt();
 
     return digest(salt, pin).then(function (res) {
@@ -238,10 +330,11 @@
         return { ok: false, message: 'Браузер запретил сохранять настройки (приватный режим).' };
       }
 
-      // Запоминаем VK ID как опору для восстановления
+      // Запоминаем проверенный VK ID как опору для восстановления
       var userId = currentVkUserId();
       if (userId) { lsSet(RECOVERY_KEY, String(userId)); }
 
+      writeCloudPin();
       unlockSession();
       console.info('[Security] PIN установлен (' + res.alg + ').');
       return {
@@ -268,6 +361,7 @@
       lsRemove(PIN_KEY);
       lsRemove(RECOVERY_KEY);
       lsRemove(LOCKUNTIL_KEY);
+      writeCloudPin();
       console.info('[Security] PIN снят.');
       return { ok: true, message: 'PIN снят. Данные больше не блокируются.' };
     });
@@ -289,11 +383,11 @@
     return null;
   }
 
-  /** @returns {?number} VK ID текущего пользователя */
+  /** @returns {?number} проверенный VK ID текущего пользователя */
   function currentVkUserId() {
-    if (!window.VK || typeof window.VK.user !== 'function') { return null; }
-    var user = window.VK.user();
-    return user && user.id ? Number(user.id) : null;
+    if (!window.VK || typeof window.VK.userId !== 'function') { return null; }
+    var id = window.VK.userId();
+    return id && /^\d+$/.test(String(id)) ? Number(id) : null;
   }
 
   /**
@@ -658,6 +752,7 @@
         lsRemove(PIN_KEY);
         lsRemove(RECOVERY_KEY);
         lsRemove(LOCKUNTIL_KEY);
+        writeCloudPin();
         unlock();
         if (window.VK && window.VK.notify) {
           window.VK.notify('PIN сброшен. Данные сохранены.', 'success');
@@ -686,6 +781,7 @@
         lsRemove(PIN_KEY);
         lsRemove(RECOVERY_KEY);
         lsRemove(LOCKUNTIL_KEY);
+        writeCloudPin();
         unlockSession();
         overlayEl = null;
         if (host.parentNode) { host.parentNode.removeChild(host); }
@@ -739,6 +835,10 @@
   } else {
     gateOnStart();
   }
+
+  // Синхронизация PIN из VK Storage: на новом устройстве/после очистки
+  // кеша блокировка включается, как только придёт запись из облака
+  pullCloudPin();
 
   // Подписка могла истечь, пока вкладка открыта: блокировка снимается,
   // данные остаются доступны (CRUD не запрещаем).

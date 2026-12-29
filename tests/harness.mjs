@@ -155,6 +155,11 @@ export async function resetAll(page) {
   await page.goto(BASE + '/#home', { waitUntil: 'domcontentloaded' });
   await page.evaluate(async () => {
     localStorage.clear();
+    // Возвращающийся пользователь: согласие с политикой уже принято, тур
+    // пройден. Иначе модалка перекрывает клики в тестах, которые проверяют
+    // не первый запуск (сам первый запуск проверяется в 08-vk).
+    localStorage.setItem('myorder_privacy_accepted', '1');
+    localStorage.setItem('myorder_onboarding_done', '1');
     if ('caches' in window) { for (const k of await caches.keys()) await caches.delete(k); }
     const dbs = await indexedDB.databases();
     for (const d of dbs) if (d.name) indexedDB.deleteDatabase(d.name);

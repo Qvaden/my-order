@@ -61,11 +61,17 @@
   /** @const {number} сколько дней без бэкапа считаем критичным */
   var REMIND_AFTER_DAYS = 7;
 
-  /** @const {number} лимит одного значения VK Storage, символы (с запасом от 5 КБ) */
+  /** @const {number} лимит одного значения VK Storage, символы (контракт/тесты) */
   var VK_CHUNK_SIZE = 4000;
+
+  /** @const {number} безопасный лимит одного значения в байтах UTF-8 (VK — 4096 байт) */
+  var VK_CHUNK_BYTES = 3500;
 
   /** @const {number} максимум чанков VK Storage (запас под другие ключи приложения) */
   var VK_MAX_CHUNKS = 24;
+
+  /** @const {number} максимальный размер дампа в байтах UTF-8 */
+  var VK_MAX_BYTES = VK_CHUNK_BYTES * VK_MAX_CHUNKS;
 
   /** @const {string} префикс ключей дампа в VK Storage */
   var VK_KEY_PREFIX = 'myorder_bk_';
@@ -96,6 +102,9 @@
 
   /** @type {boolean} идёт ли сейчас фоновая выгрузка */
   var pushing = false;
+
+  /** @type {?Promise} идущая синхронизация при старте (не даём выгрузке обогнать её) */
+  var startupSyncPromise = null;
 
   /* ================================================================
      3. УТИЛИТЫ ХРАНЕНИЯ
@@ -144,10 +153,28 @@
   }
 
   /**
+   * Находимся ли в кросс-доменном iframe (например, мини-приложение VK).
+   * Там File System Access API запрещён браузером: showOpenFilePicker
+   * падает с «Cross origin sub frames aren't allowed to show a file picker»
+   * (критический отчёт VK Testers 7732041).
+   * @returns {boolean}
+   */
+  function inCrossOriginFrame() {
+    try {
+      if (window.self === window.top) { return false; }
+      void window.top.location.href;
+      return false;
+    } catch (err) {
+      return true;
+    }
+  }
+
+  /**
    * Доступен ли File System Access API с записью на диск.
    * @returns {boolean}
    */
   function fsaaSupported() {
+    if (inCrossOriginFrame()) { return false; }
     return typeof window.showSaveFilePicker === 'function' &&
            typeof window.showOpenFilePicker === 'function';
   }
@@ -292,15 +319,45 @@
     return pickWriteFile();
   }
 
-  /** @returns {Promise<?Object>} */
-  function pickWriteFile() {
-    var suggestedName = FILE_NAME;
+  /** @returns {string} имя файла для сохранения */
+  function suggestedBackupName() {
     if (window.Family && window.Family.isActive && window.Family.isActive()) {
       var fam = window.Family.headerInfo ? window.Family.headerInfo() : null;
       if (fam && fam.sharedDataKey) {
-        suggestedName = 'my_order_family_' + fam.sharedDataKey + '.json';
+        return 'my_order_family_' + fam.sharedDataKey + '.json';
       }
     }
+    return FILE_NAME;
+  }
+
+  /**
+   * Классическое скачивание JSON через Blob-ссылку: работает в iframe и
+   * там, где File System Access API недоступен.
+   * @param {string} json @param {string} fileName @returns {string} имя или ''
+   */
+  function downloadJson(json, fileName) {
+    try {
+      var blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = fileName || FILE_NAME;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function () {
+        if (a.parentNode) { a.parentNode.removeChild(a); }
+        URL.revokeObjectURL(url);
+      }, 1500);
+      return a.download || FILE_NAME;
+    } catch (err) {
+      return '';
+    }
+  }
+
+  /** @returns {Promise<?Object>} */
+  function pickWriteFile() {
+    var suggestedName = suggestedBackupName();
 
     return Promise.resolve()
       .then(function () {
@@ -363,6 +420,23 @@
       return Promise.resolve({ saved: false, fileName: '', cancelled: false, message: 'Доступно только в PRO.' });
     }
 
+    if (!fsaaSupported()) {
+      return buildDumpJson().then(function (json) {
+        var name = downloadJson(json, suggestedBackupName());
+        if (!name) {
+          return { saved: false, fileName: '', cancelled: false, message: 'Не удалось скачать резервную копию.' };
+        }
+        markClean();
+        clearProxy();
+        return {
+          saved: true,
+          fileName: name,
+          cancelled: false,
+          message: 'Резервная копия скачана: ' + name
+        };
+      });
+    }
+
     return obtainWriteHandle(Boolean(options.forceNew)).then(function (handle) {
       if (!handle) {
         return { saved: false, fileName: '', cancelled: true, message: 'Выбор папки отменён.' };
@@ -397,13 +471,79 @@
    * стороны (backup.js показывает подтверждение и вызывает Backup.importDump).
    * @returns {Promise<{cancelled: boolean, dump: ?Object, fileName: string, message: string}>}
    */
+  /**
+   * Классический выбор файла через скрытый <input type="file">.
+   * Работает в кросс-доменном iframe VK (в отличие от showOpenFilePicker).
+   * @returns {Promise<{cancelled: boolean, dump: ?Object, fileName: string, message: string}>}
+   */
+  function pickBackupFileViaInput() {
+    return new Promise(function (resolve) {
+      var input = document.createElement('input');
+      input.type = 'file';
+      input.accept = '.json,application/json';
+      input.style.display = 'none';
+      document.body.appendChild(input);
+
+      var settled = false;
+      function cleanup() {
+        try { if (input.parentNode) { input.parentNode.removeChild(input); } } catch (err) { /* ок */ }
+      }
+      function finish(file) {
+        if (settled) { return; }
+        settled = true;
+        cleanup();
+        if (!file) {
+          resolve({ cancelled: true, dump: null, fileName: '', message: 'Выбор отменён.' });
+          return;
+        }
+        file.text().then(function (text) {
+          var parsed = parseDump(text);
+          if (!parsed.ok) {
+            resolve({ cancelled: false, dump: null, fileName: file.name || '', message: parsed.message });
+            return;
+          }
+          resolve({ cancelled: false, dump: parsed.dump, fileName: file.name || FILE_NAME, message: '' });
+        }).catch(function (err) {
+          resolve({
+            cancelled: false,
+            dump: null,
+            fileName: file.name || '',
+            message: 'Не удалось прочитать файл: ' + (err && err.message || err)
+          });
+        });
+      }
+
+      input.addEventListener('change', function () {
+        finish(input.files && input.files[0] ? input.files[0] : null);
+      });
+
+      // Закрытие системного диалога без выбора: возвращаем отмену
+      window.addEventListener('focus', function onFocus() {
+        window.removeEventListener('focus', onFocus);
+        setTimeout(function () {
+          if (!settled && (!input.files || !input.files.length)) { finish(null); }
+        }, 400);
+      });
+
+      input.click();
+    });
+  }
+
+  /** @param {*} err @returns {boolean} */
+  function isPickerBlockedError(err) {
+    if (!err) { return false; }
+    var text = String(err.name || '') + ' ' + String(err.message || '');
+    return /SecurityError|NotAllowedError|cross origin|cross-origin|sub frames/i.test(text);
+  }
+
   function loadFromCloudFile() {
     if (!proActive()) {
       return Promise.resolve({ cancelled: false, dump: null, fileName: '', message: 'Доступно только в PRO.' });
     }
 
+    // В iframe VK File System Access API запрещён — сразу классический выбор файла
     if (!fsaaSupported()) {
-      return Promise.resolve({ cancelled: false, dump: null, fileName: '', message: 'Браузер не поддерживает выбор файла — используйте обычный импорт.' });
+      return pickBackupFileViaInput();
     }
 
     return Promise.resolve()
@@ -439,6 +579,9 @@
         if (err && err.name === 'AbortError') {
           return { cancelled: true, dump: null, fileName: '', message: 'Выбор отменён.' };
         }
+        if (isPickerBlockedError(err)) {
+          return pickBackupFileViaInput();
+        }
         return { cancelled: false, dump: null, fileName: '', message: 'Не удалось прочитать файл: ' + (err && err.message || err) };
       });
   }
@@ -448,22 +591,61 @@
      ================================================================ */
 
   /**
-   * Режет строку на чанки фиксированного размера.
+   * Длина символа в байтах UTF-8.
+   * @param {string} text @param {number} i @returns {{bytes: number, step: number}}
+   */
+  function charBytesAt(text, i) {
+    var code = text.charCodeAt(i);
+    if (code < 0x80) { return { bytes: 1, step: 1 }; }
+    if (code < 0x800) { return { bytes: 2, step: 1 }; }
+    if (code >= 0xD800 && code <= 0xDBFF && i + 1 < text.length) {
+      var next = text.charCodeAt(i + 1);
+      if (next >= 0xDC00 && next <= 0xDFFF) { return { bytes: 4, step: 2 }; }
+    }
+    return { bytes: 3, step: 1 };
+  }
+
+  /** @param {string} text @returns {number} размер в байтах UTF-8 */
+  function utf8ByteLength(text) {
+    var len = 0;
+    for (var i = 0; i < text.length; ) {
+      var c = charBytesAt(text, i);
+      len += c.bytes;
+      i += c.step;
+    }
+    return len;
+  }
+
+  /**
+   * Режет строку на куски не больше maxBytes байт UTF-8 (не разрывая
+   * суррогатные пары). VK Storage ограничивает значение 4096 байтами, а не
+   * символами: кириллица занимает 2 байта, поэтому резать по 4000 символов
+   * означало бы превышать лимит и терять резервную копию.
    * @param {string} text
-   * @param {number} size
+   * @param {number} maxBytes
    * @returns {string[]}
    */
-  function chunk(text, size) {
+  function chunkByBytes(text, maxBytes) {
     var parts = [];
-    for (var i = 0; i < text.length; i += size) {
-      parts.push(text.slice(i, i + size));
+    var start = 0;
+    var bytes = 0;
+    for (var i = 0; i < text.length; ) {
+      var c = charBytesAt(text, i);
+      if (bytes + c.bytes > maxBytes && i > start) {
+        parts.push(text.slice(start, i));
+        start = i;
+        bytes = 0;
+      }
+      bytes += c.bytes;
+      i += c.step;
     }
+    if (start < text.length) { parts.push(text.slice(start)); }
     return parts;
   }
 
   /** @returns {boolean} влезает ли дамп в VK Storage целиком */
   function fitsInVk(json) {
-    return json.length <= VK_CHUNK_SIZE * VK_MAX_CHUNKS;
+    return utf8ByteLength(json) <= VK_MAX_BYTES;
   }
 
   /**
@@ -485,7 +667,7 @@
       });
     }
 
-    var parts = chunk(json, VK_CHUNK_SIZE);
+    var parts = chunkByBytes(json, VK_CHUNK_BYTES);
     var meta = JSON.stringify({ n: parts.length, len: json.length, at: new Date().toISOString() });
 
     return Promise.resolve()
@@ -640,6 +822,21 @@
    * @returns {Promise<{ran: boolean, channel: string, message: string}>}
    */
   function pushNow(options) {
+    // Если при запуске ещё идёт чтение облака (восстановление после очистки
+    // кеша/на новом устройстве), выгрузка ждёт его: иначе пустая локальная
+    // база успела бы перезаписать резервную копию в VK Storage (отчёт 7731971).
+    if (startupSyncPromise) {
+      return startupSyncPromise.then(function () { return pushNowInternal(options); });
+    }
+    return pushNowInternal(options);
+  }
+
+  /**
+   * Внутренняя выгрузка без ожидания стартовой синхронизации.
+   * @param {Object} [options]
+   * @returns {Promise<{ran: boolean, channel: string, message: string}>}
+   */
+  function pushNowInternal(options) {
     options = options || {};
 
     if (!proActive()) {
@@ -774,7 +971,7 @@
     if (autoPushTimer) { clearTimeout(autoPushTimer); }
     autoPushTimer = setTimeout(function () {
       pushNow({ silent: true });
-    }, 2500);
+    }, 800);
   }
 
   function tick() {
@@ -797,13 +994,15 @@
     }
   }
 
-  /** Привязка слушателей — один раз за сессию. */
+  /** Привязка слушателей — один раз за сессию (без дублей db:change). */
   function bind() {
     if (bound) { return; }
     bound = true;
-    dirtyBound = true;
+    if (!dirtyBound) {
+      dirtyBound = true;
+      window.addEventListener('db:change', onDbChange);
+    }
 
-    window.addEventListener('db:change', onDbChange);
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('pagehide', onVisibilityChange);
 
@@ -811,14 +1010,18 @@
     console.info('[CloudSync] Слушатели привязаны: db:change, visibilitychange, интервал 5 мин.');
   }
 
-  /** Отвязка PRO-слушателей. Сборщик dirty остаётся: он нужен и Free. */
+  /** Отвязка слушателей (при смене тарифа и т.п.). */
   function unbind() {
-    if (!bound) { return; }
-    bound = false;
-
-    document.removeEventListener('visibilitychange', onVisibilityChange);
-    window.removeEventListener('pagehide', onVisibilityChange);
-    if (timerId) { clearInterval(timerId); timerId = null; }
+    if (bound) {
+      bound = false;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onVisibilityChange);
+      if (timerId) { clearInterval(timerId); timerId = null; }
+    }
+    if (dirtyBound) {
+      dirtyBound = false;
+      window.removeEventListener('db:change', onDbChange);
+    }
   }
 
   /** Единственный лёгкий слушатель для Free: помечать изменения, больше ничего. */
@@ -839,12 +1042,27 @@
    */
   function syncOnStartup() {
     if (!proActive()) { return Promise.resolve(); }
+    if (startupSyncPromise) { return startupSyncPromise; }
     var bridge = bridgeOf();
     if (!bridge || typeof bridge.send !== 'function') { return Promise.resolve(); }
 
+    startupSyncPromise = doStartupSync().catch(function (err) {
+      console.info('[CloudSync] Ошибка фоновой синхронизации (пропускаем):', err && err.message);
+    }).then(function (result) {
+      startupSyncPromise = null;
+      return result;
+    });
+    return startupSyncPromise;
+  }
+
+  /**
+   * Восстановление из облака при запуске или выгрузка локальных изменений.
+   * @returns {Promise}
+   */
+  function doStartupSync() {
     return pullFromVkStorage().then(function (res) {
       if (!res || !res.ok || !res.dump || !res.dump.data) {
-        if (isDirty()) { pushNow({ silent: true }); }
+        if (isDirty()) { return pushNowInternal({ silent: true }); }
         return;
       }
 
@@ -853,13 +1071,17 @@
 
       if (!window.DB) { return; }
 
-      return Promise.all([
-        window.DB.getAll('payments'),
-        window.DB.getAll('tasks'),
-        window.DB.getAll('meters')
-      ]).then(function (stores) {
-        var localCount = (stores[0] || []).length + (stores[1] || []).length + (stores[2] || []).length;
-        var cloudCount = (res.dump.data.payments || []).length + (res.dump.data.tasks || []).length + (res.dump.data.meters || []).length;
+      var stores = ['payments', 'tasks', 'meters', 'documents', 'meter_readings'];
+      return Promise.all(stores.map(function (name) {
+        return window.DB.getAll(name).catch(function () { return []; });
+      })).then(function (arrays) {
+        var localCount = arrays.reduce(function (sum, rows) {
+          return sum + (rows || []).length;
+        }, 0);
+        var cloudData = res.dump.data;
+        var cloudCount = stores.reduce(function (sum, name) {
+          return sum + (Array.isArray(cloudData[name]) ? cloudData[name].length : 0);
+        }, 0);
 
         var isCloudNewer = cloudAt && (!localLast || cloudAt > localLast);
         var shouldRestore = (localCount === 0 && cloudCount > 0) || (isCloudNewer && !isDirty());
@@ -874,11 +1096,9 @@
             }
           });
         } else if (isDirty()) {
-          pushNow({ silent: true });
+          return pushNowInternal({ silent: true });
         }
       });
-    }).catch(function (err) {
-      console.info('[CloudSync] Ошибка фоновой синхронизации (пропускаем):', err && err.message);
     });
   }
 
@@ -903,12 +1123,24 @@
     }
   }
 
-  /** Вызывается после успешной покупки PRO (pro-manager.js). */
+  /**
+   * Вызывается после успешной покупки PRO (pro-manager.js).
+   * НЕ выгружает дамп вслепую: сначала синхронизация при запуске должна
+   * прочитать облако, иначе пустая база на новом устройстве перезапишет
+   * сохранённую копию (отчёт 7731971).
+   */
   function activate() {
-    unbind();
-    bind();
-    pushNow({ force: true, silent: true });
+    if (!bound) { bind(); }
     checkReminder();
+    if (isDirty()) {
+      // Сначала даём стартовой синхронизации шанс восстановить облако,
+      // затем pushNow (он сам ждёт её завершения)
+      syncOnStartup().then(function () {
+        if (isDirty()) { return pushNow({ silent: true }); }
+      });
+    } else {
+      syncOnStartup();
+    }
   }
 
   /** Останавливает таймеры (после истечения подписки). */

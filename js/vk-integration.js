@@ -518,10 +518,18 @@
     lang: function () { return currentLang; },
     /** @returns {?Object} профиль из VK или null (гость) */
     user: function () { return vkUser; },
-    /** @returns {string|null} цифровой VK ID (из userInfo или launchParams) */
+    /**
+     * Проверенный VK ID пользователя. Значение из URL (vk_user_id) НЕ
+     * используется: подпись launch-параметров клиент проверить не может,
+     * поэтому URL-ID нельзя доверять для прав владельца/VIP (отчёт
+     * VK Testers 7732014). До ответа VKWebAppGetUserInfo — null.
+     * @returns {string|null}
+     */
     userId: function () {
-      if (vkUser && vkUser.id) { return String(vkUser.id); }
-      return userIdFromLaunchParams();
+      if (vkUser && vkUser.id && !vkUser._fromLaunchParams) {
+        return String(vkUser.id);
+      }
+      return null;
     },
     /** @returns {string} имя для приветствия ('' если гость) */
     firstName: function () { return vkUser && vkUser.first_name ? String(vkUser.first_name) : ''; },

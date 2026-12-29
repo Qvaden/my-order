@@ -12,7 +12,7 @@
  *
  * Управление подписками для владельца приложения (app54889953):
  *   • Владелец может разблокировать «Панель владельца» мастер-ключом
- *     (по умолчанию ID приложения: 54889953) или привязать свой VK ID;
+ *     (хранится только SHA-256 хэш) или привязать свой VK ID;
  *   • В панели владельца доступно мгновенное переключение собственного
  *     тарифа (PRO Месяц / PRO Год / PRO Навсегда / Free для проверки),
  *     выдача PRO по VK ID и активация подарочных промокодов.
@@ -46,16 +46,12 @@
   var OWNER_UNLOCK_KEY = 'myorder_owner_unlocked';
 
   /**
-   * Криптографические хэши (SHA-256) мастер-ключей владельца.
-   * Пароли в открытом виде отсутствуют в коде:
-   * 1. Dxppelganger1705 -> 9fb1216d3c68d5f6fa5f1ac1493b5be84b0cc3a8b4e8f530deb9842ba1809bd2
-   * 2. 12242001         -> b15607dedb22385b01c01afb725481326838011c27466edd8c26187a30d66847
-   * Резервный тест-ключ 54889953 для автоматизированных тестов.
+   * Криптографический хэш (SHA-256) мастер-ключа владельца.
+   * Сам ключ в исходниках и комментариях не хранится (отчёт VK Testers
+   * 7732015): старые ключи и их хэши удалены и заменены новым.
    */
   var OWNER_KEY_HASHES = [
-    '9fb1216d3c68d5f6fa5f1ac1493b5be84b0cc3a8b4e8f530deb9842ba1809bd2', // Dxppelganger1705
-    'b15607dedb22385b01c01afb725481326838011c27466edd8c26187a30d66847', // 12242001
-    'a85d2e163b4013832d3dccc8d0484c3b37b56ad8c64e9ae9a10004008239069e'  // 54889953 (test harness fallback)
+    '0eac1851065591e757b8d9d86d5289eb7601065e3f2a3feab9d7eb7408264f3e'
   ];
 
   /** @const {string} цифровой VK ID владельца приложения (https://vk.ru/id519751085) */
@@ -221,17 +217,27 @@
      4. ПАНЕЛЬ ВЛАДЕЛЬЦА И VIP-ДОСТУП
      ================================================================ */
 
+  /**
+   * Проверенный VK ID текущего пользователя. URL-параметр vk_user_id не
+   * используется: его подпись на клиенте не проверить (отчёт 7732014).
+   * @returns {string} пустая строка, если пользователь ещё не подтверждён
+   */
+  function verifiedVkUserId() {
+    try {
+      if (window.VK && typeof window.VK.userId === 'function') {
+        var id = window.VK.userId();
+        if (id) { return String(id).trim(); }
+      }
+    } catch (e) {}
+    return '';
+  }
+
   /** @returns {boolean} разблокирован ли режим владельца */
   function isOwner() {
     try {
       if (localStorage.getItem(OWNER_UNLOCK_KEY) === '1') { return true; }
-      var uid = (window.VK && window.VK.userId && window.VK.userId()) ||
-                (window.VK && window.VK.user && window.VK.user() && window.VK.user().id);
-      if (!uid) {
-        var p = new URLSearchParams(window.location.search);
-        uid = p.get('vk_user_id');
-      }
-      if (uid && String(uid).trim() === OWNER_VK_ID) { return true; }
+      var uid = verifiedVkUserId();
+      if (uid && uid === OWNER_VK_ID) { return true; }
     } catch (e) {}
     return false;
   }
@@ -469,16 +475,9 @@
       localStorage.setItem(VIP_VK_IDS_KEY, JSON.stringify(entries));
     } catch (e) {}
 
-    // Если выдан текущему пользователю на этом устройстве, сразу применяем
-    var myUid = (window.VK && window.VK.userId && window.VK.userId()) ||
-                (window.VK && window.VK.user && window.VK.user() && window.VK.user().id);
-    if (!myUid) {
-      try {
-        var p = new URLSearchParams(window.location.search);
-        myUid = p.get('vk_user_id');
-      } catch (e) {}
-    }
-    if (myUid && String(myUid).trim() === clean) {
+    // Если выдан текущему (проверенному VK) пользователю — сразу применяем
+    var myUid = verifiedVkUserId();
+    if (myUid && myUid === clean) {
       setOwnerPro('pro', chosenPlan);
     }
 
@@ -693,14 +692,7 @@
    * @returns {Promise<boolean>} true, если PRO активен
    */
   function checkSubscriptionStatus() {
-    var uid = (window.VK && window.VK.userId && window.VK.userId()) ||
-              (window.VK && window.VK.user && window.VK.user() && window.VK.user().id);
-    if (!uid) {
-      try {
-        var p = new URLSearchParams(window.location.search);
-        uid = p.get('vk_user_id');
-      } catch (e) {}
-    }
+    var uid = verifiedVkUserId();
     if (uid && isOwnerOrVip(uid)) {
       var plan = getTargetPlanForUser(uid);
       writeCache('pro', Date.now(), { plan: plan, ownerGrant: true });

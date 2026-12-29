@@ -39,6 +39,21 @@
    */
   var scopeFilter = ALL;
 
+  /**
+   * Экранирование пользовательских строк перед вставкой в HTML.
+   * authorName приходит из общего семейного файла и импорта — доверять
+   * ему нельзя (Stored XSS, отчёт VK Testers 7731990).
+   * @param {*} value @returns {string}
+   */
+  function esc(value) {
+    return String(value === null || value === undefined ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   /** @returns {boolean} включена ли семья */
   function inFamily() {
     return Boolean(window.Family && window.Family.isActive && window.Family.isActive());
@@ -67,7 +82,8 @@
 
     var author = '';
     if (record.authorName) {
-      author = '<span class="family-author-badge" title="Автор: ' + record.authorName + '">👤 ' + record.authorName + '</span>';
+      var safeAuthor = esc(record.authorName);
+      author = '<span class="family-author-badge" title="Автор: ' + safeAuthor + '">👤 ' + safeAuthor + '</span>';
     }
 
     return '<span class="family-flag' + (shared ? ' family-flag--shared' : '') + '" ' +

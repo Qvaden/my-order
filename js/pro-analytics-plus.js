@@ -19,6 +19,21 @@
   'use strict';
 
   /**
+   * Экранирование строк пользовательских данных (названия счётчиков и т.п.)
+   * перед вставкой в HTML. Название могло прийти из семейного файла или
+   * импорта — без экранирования это Stored XSS (отчёт VK Testers 7732004).
+   * @param {*} value @returns {string}
+   */
+  function esc(value) {
+    return String(value === null || value === undefined ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  /**
    * Проводит алгоритмический аудит расхода ресурсов по счётчикам.
    * @param {Array<Object>} meters
    * @param {Array<Object>} readings
@@ -202,9 +217,9 @@
         '<div class="pro-audit-item ' + colorClass + '">' +
           '<div class="pro-audit-icon">' + icon + '</div>' +
           '<div class="pro-audit-body">' +
-            '<div class="pro-audit-title">' + ins.title + '</div>' +
-            '<div class="pro-audit-desc">' + ins.desc + '</div>' +
-            '<div class="pro-audit-saving">Экономия: <span>' + ins.saving + '</span></div>' +
+            '<div class="pro-audit-title">' + esc(ins.title) + '</div>' +
+            '<div class="pro-audit-desc">' + esc(ins.desc) + '</div>' +
+            '<div class="pro-audit-saving">Экономия: <span>' + esc(ins.saving) + '</span></div>' +
           '</div>' +
         '</div>';
     }).join('');
@@ -215,8 +230,8 @@
       var peakClass = d.isPeak ? ' cashflow-cell--peak' : (hasPayments ? ' cashflow-cell--has-pay' : '');
       var sumLabel = hasPayments ? Math.round(d.totalKopecks / 100) + '₽' : '';
       return '' +
-        '<div class="cashflow-cell' + peakClass + '" title="' + d.dateStr + (hasPayments ? ': ' + (d.totalKopecks/100).toFixed(0) + ' ₽' : '') + '">' +
-          '<span class="cashflow-cell-day">' + d.day + '</span>' +
+        '<div class="cashflow-cell' + peakClass + '" title="' + esc(d.dateStr) + (hasPayments ? ': ' + (d.totalKopecks/100).toFixed(0) + ' ₽' : '') + '">' +
+          '<span class="cashflow-cell-day">' + esc(d.day) + '</span>' +
           (sumLabel ? '<span class="cashflow-cell-sum">' + sumLabel + '</span>' : '') +
         '</div>';
     }).join('');
@@ -241,7 +256,7 @@
           '<span class="badge badge--pro">PRO</span>' +
         '</div>' +
         '<div class="pro-score-card">' +
-          '<div class="pro-score-val">' + audit.efficiencyScore + '/100</div>' +
+          '<div class="pro-score-val">' + esc(audit.efficiencyScore) + '/100</div>' +
           '<div class="pro-score-info">' +
             '<strong>Индекс энергоэффективности дома</strong>' +
             '<p>Оценка на основе динамики потребления ресурсов и сезонных нормативов.</p>' +

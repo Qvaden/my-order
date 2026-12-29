@@ -336,6 +336,48 @@
    * Порядок: снимок → очистка → запись. Если запись упала — откатываем
    * снимок и сообщаем пользователю, что ничего не изменилось.
    */
+  /**
+   * Текстовые поля, которые приходят из внешнего файла/общего файла семьи
+   * и потом попадают в HTML. При импорте убираем из них угловые скобки и
+   * ограничиваем длину — защита от Stored XSS (отчёты 7731990, 7732004, 7731934).
+   * @param {Object} rec @returns {Object}
+   */
+  function sanitizeImportedRecord(rec) {
+    if (!rec || typeof rec !== 'object' || Array.isArray(rec)) { return rec; }
+    var limits = {
+      authorName: 80, title: 200, name: 200, description: 2000, note: 2000,
+      category: 80, unit: 40, type: 40, icon: 16
+    };
+    var keys = Object.keys(limits);
+    var copy = null;
+    for (var i = 0; i < keys.length; i++) {
+      var f = keys[i];
+      if (typeof rec[f] === 'string' && /[<>]/.test(rec[f])) {
+        if (!copy) { copy = Object.assign({}, rec); }
+        copy[f] = rec[f].replace(/[<>]/g, '').slice(0, limits[f]);
+      } else if (typeof rec[f] === 'string' && rec[f].length > limits[f]) {
+        if (!copy) { copy = Object.assign({}, rec); }
+        copy[f] = rec[f].slice(0, limits[f]);
+      }
+    }
+    return copy || rec;
+  }
+
+  /**
+   * Копия data-объекта дампа с санитизированными текстовыми полями.
+   * @param {Object} data @returns {Object}
+   */
+  function sanitizeImportedData(data) {
+    if (!data || typeof data !== 'object') { return data; }
+    var out = {};
+    Object.keys(data).forEach(function (store) {
+      var rows = data[store];
+      if (!Array.isArray(rows)) { out[store] = rows; return; }
+      out[store] = rows.map(sanitizeImportedRecord);
+    });
+    return out;
+  }
+
   function importDump(dump) {
     // Структуру проверяем ЕЩЁ до очистки: неизвестное хранилище должно
     // быть отклонено на входе, а не после стирания базы.
@@ -354,9 +396,11 @@
       return Promise.reject(new Error('Метод DB.importAll недоступен.'));
     }
 
+    var safeData = sanitizeImportedData(dump && dump.data);
+
     return window.DB.exportAll().then(function (snapshot) {
       return clearBackupStores().then(function () {
-        return window.DB.importAll(dump.data).then(function (stats) {
+        return window.DB.importAll(safeData).then(function (stats) {
           if (window.Personalization && (dump.personalization || dump.settings || dump.custom_categories)) {
             return window.Personalization.importPersonalization(dump.personalization || dump).then(function () {
               return stats;
@@ -2114,7 +2158,7 @@
 
       // Подтверждение ОБЯЗАТЕЛЬНО: импорт стирает текущие данные
       openModal(buildImportConfirmCard(
-        'Загружаем копию из «' + sourceName + '». Текущие данные будут заменены. Продолжить?'),
+        'Загружаем копию из «' + esc(sourceName) + '». Текущие данные будут заменены. Продолжить?'),
         function (card, close) {
           card.querySelector('[data-backup-confirm="cancel"]').addEventListener('click', function () {
             showStatus(el, 'cloud', 'Загрузка отменена, данные не изменены.', 'info');
@@ -2147,22 +2191,20 @@
           return;
         }
 
-        // Если в VK Storage нет, но поддерживается локальный файл в облачной папке
-        if (window.CloudSync.fsaaSupported()) {
-          return window.CloudSync.loadFromCloudFile().then(function (fRes) {
-            if (fRes.cancelled) {
-              showStatus(el, 'cloud', 'Выбор файла отменён.', 'info');
-              return;
-            }
-            if (!fRes.dump) {
-              showStatus(el, 'cloud', fRes.message, 'error');
-              return;
-            }
-            applyDump(fRes.dump, fRes.fileName);
-          });
-        }
-
-        showStatus(el, 'cloud', res.message || 'Копия в облаке не найдена.', 'warn');
+        // В VK Storage копии нет — предлагаем выбрать файл вручную.
+        // loadFromCloudFile внутри использует <input type="file"> в iframe VK,
+        // где showOpenFilePicker запрещён браузером (отчёт 7732041).
+        return window.CloudSync.loadFromCloudFile().then(function (fRes) {
+          if (fRes.cancelled) {
+            showStatus(el, 'cloud', 'Выбор файла отменён.', 'info');
+            return;
+          }
+          if (!fRes.dump) {
+            showStatus(el, 'cloud', fRes.message, 'error');
+            return;
+          }
+          applyDump(fRes.dump, fRes.fileName);
+        });
       })
       .catch(function (err) {
         showStatus(el, 'cloud', 'Ошибка: ' + err.message, 'error');
@@ -2202,23 +2244,52 @@
       return;
     }
 
-    // Второе подтверждение: PIN ставим намеренно, потерять доступ легко
+    // Второе подтверждение: PIN ставим намеренно, потерять доступ легко.
+    // Контрольный повторный ввод обязателен (отчёт VK Testers 7731958).
     openModal('<h2 class="modal-content__title">Закрыть данные PIN-кодом?</h2>' +
       '<p class="modal-content__text">При следующем запуске приложение попросит ' +
       'PIN из 4 цифр. ' + (recoveryAvailable()
         ? 'Доступ можно будет восстановить по вашему VK ID.'
         : 'Восстановление по VK ID будет недоступен — запомните PIN.') + '</p>' +
+      '<div class="form-group" style="margin-top:12px;">' +
+        '<label class="form-label" for="backup-pin-repeat">Повторите PIN</label>' +
+        '<input class="input" type="password" inputmode="numeric" pattern="[0-9]*"' +
+          ' maxlength="4" id="backup-pin-repeat" placeholder="0000"' +
+          ' data-backup-input="pin-repeat" aria-label="Повторите PIN" autocomplete="off">' +
+      '</div>' +
+      '<div class="backup-status" data-backup-status="pin-repeat"></div>' +
       '<div class="flex gap-3 mt-4">' +
         '<button type="button" class="btn btn--secondary" style="flex:1" data-backup-confirm="cancel">Отмена</button>' +
         '<button type="button" class="btn btn--primary" style="flex:1" data-backup-confirm="run">Установить</button>' +
       '</div>',
       function (card, close) {
+        var repeatInput = card.querySelector('[data-backup-input="pin-repeat"]');
+        var repeatStatus = card.querySelector('[data-backup-status="pin-repeat"]');
+
+        repeatInput.addEventListener('input', function () {
+          repeatInput.value = String(repeatInput.value || '').replace(/\D/g, '').slice(0, 4);
+          repeatStatus.textContent = '';
+        });
+
         card.querySelector('[data-backup-confirm="cancel"]').addEventListener('click', function () {
           showStatus(el, 'pin', 'Установка отменена.', 'info');
           close();
         });
 
         card.querySelector('[data-backup-confirm="run"]').addEventListener('click', function () {
+          var repeatPin = String(repeatInput.value || '').replace(/\D/g, '');
+          if (repeatPin.length !== 4) {
+            repeatStatus.textContent = 'Введите PIN ещё раз (4 цифры).';
+            repeatStatus.className = 'backup-status backup-status--error';
+            return;
+          }
+          if (repeatPin !== pin) {
+            repeatStatus.textContent = 'PIN-коды не совпадают. Попробуйте ещё раз.';
+            repeatStatus.className = 'backup-status backup-status--error';
+            repeatInput.value = '';
+            return;
+          }
+
           var btn = this;
           btn.disabled = true;
           btn.textContent = 'Устанавливаем…';
@@ -2731,8 +2802,7 @@
     var currentPro = pm.isPro();
     var activePlan = pm.getActivePlan();
     var vipEntries = pm.getVipEntries ? pm.getVipEntries() : [];
-    var vkUser = window.VK && window.VK.user && window.VK.user();
-    var myVkId = (window.VK && window.VK.userId && window.VK.userId()) || (vkUser && vkUser.id ? String(vkUser.id) : '');
+    var myVkId = (window.VK && window.VK.userId && window.VK.userId()) || '';
     var currentModeKey = !currentPro ? 'free' : (activePlan && activePlan.id ? activePlan.id : 'lifetime');
 
     var vipListHtml = vipEntries.length

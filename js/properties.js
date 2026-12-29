@@ -10,6 +10,21 @@
 (function () {
   'use strict';
 
+  /**
+   * Экранирование названия объекта перед вставкой в HTML. Название вводит
+   * пользователь и оно же приходит из импорта/семейного файла (XSS, отчёт
+   * VK Testers 7731934).
+   * @param {*} value @returns {string}
+   */
+  function esc(value) {
+    return String(value === null || value === undefined ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   var STORAGE_KEY = 'myorder_properties_list';
   var ACTIVE_KEY = 'myorder_active_property_id';
 
@@ -135,10 +150,15 @@
     }
 
     var list = getList();
+    var cleanTitle = String(title || '')
+      .replace(/[<>]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 60);
     var newObj = {
       id: 'prop_' + Date.now(),
-      title: title || 'Новый объект',
-      icon: icon || '🏡',
+      title: cleanTitle || 'Новый объект',
+      icon: String(icon || '🏡').slice(0, 8),
       isPrimary: false
     };
     list.push(newObj);
@@ -152,10 +172,11 @@
    */
   function selectorPillHtml() {
     var active = getActive();
+    var safeTitle = esc(active.title);
     return '<button type="button" class="property-pill" data-property-action="open-menu" ' +
-      'aria-label="Объект: ' + active.title + '. Нажмите для смены адреса">' +
-      '<span class="property-pill__icon">' + active.icon + '</span>' +
-      '<span class="property-pill__title">' + active.title + '</span>' +
+      'aria-label="Объект: ' + safeTitle + '. Нажмите для смены адреса">' +
+      '<span class="property-pill__icon">' + esc(active.icon) + '</span>' +
+      '<span class="property-pill__title">' + safeTitle + '</span>' +
       '<span class="property-pill__arrow">▾</span>' +
     '</button>';
   }
@@ -183,16 +204,18 @@
     var itemsHtml = list.map(function (item) {
       var isCur = item.id === activeId;
       var canDel = !item.isPrimary && list.length > 1;
+      var safeId = esc(item.id);
+      var safeTitle = esc(item.title);
       return '<div class="property-menu-row" style="display:flex;align-items:center;gap:6px;">' +
         '<button type="button" class="property-menu-item' + (isCur ? ' is-active' : '') + '" ' +
-          'data-property-select="' + item.id + '" style="flex:1;">' +
-          '<span class="property-menu-item__icon">' + item.icon + '</span>' +
-          '<span class="property-menu-item__title">' + item.title + '</span>' +
+          'data-property-select="' + safeId + '" style="flex:1;">' +
+          '<span class="property-menu-item__icon">' + esc(item.icon) + '</span>' +
+          '<span class="property-menu-item__title">' + safeTitle + '</span>' +
           (isCur ? '<span class="property-menu-item__check">✓</span>' : '') +
         '</button>' +
         (canDel
-          ? '<button type="button" class="icon-btn icon-btn--danger" data-property-del="' + item.id + '" ' +
-              'title="Удалить объект" aria-label="Удалить объект «' + item.title + '»" style="min-width:36px;min-height:36px;font-size:16px;">🗑️</button>'
+          ? '<button type="button" class="icon-btn icon-btn--danger" data-property-del="' + safeId + '" ' +
+              'title="Удалить объект" aria-label="Удалить объект «' + safeTitle + '»" style="min-width:36px;min-height:36px;font-size:16px;">🗑️</button>'
           : '') +
       '</div>';
     }).join('');
