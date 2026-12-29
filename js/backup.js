@@ -841,7 +841,7 @@
               '<div class="backup-pin__active-icon">🔒</div>' +
               '<div class="backup-pin__active-info">' +
                 '<span class="backup-pin__active-title">PIN-код установлен</span>' +
-                '<span class="backup-pin__active-sub">• • • • Приложение надёжно защищено</span>' +
+                '<span class="backup-pin__active-sub">Приложение надёжно защищено</span>' +
               '</div>' +
             '</div>' +
             '<button type="button" class="btn btn--secondary w-full" data-backup-action="pin-remove">Снять PIN</button>'
