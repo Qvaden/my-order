@@ -85,6 +85,16 @@
 
   function formatDateTime(iso) {
     if (!iso) return '\u2014';
+    // 7733350: ISO-метка хранится в UTC, показываем в локальном времени
+    // устройства (при UTC+3 больше нет отставания на три часа).
+    var d = new Date(iso);
+    if (!isNaN(d.getTime())) {
+      return String(d.getDate()).padStart(2, '0') + '.' +
+        String(d.getMonth() + 1).padStart(2, '0') + '.' +
+        d.getFullYear() + ' ' +
+        String(d.getHours()).padStart(2, '0') + ':' +
+        String(d.getMinutes()).padStart(2, '0');
+    }
     var m = /^(\d{4})-(\d{2})-(\d{2})T?(\d{2}):?(\d{2})/.exec(String(iso));
     if (!m) return formatDate(iso);
     return m[3] + '.' + m[2] + '.' + m[1] + ' ' + m[4] + ':' + (m[5] || '00');
@@ -132,8 +142,13 @@
       closeModal(overlay);
     }
 
+    // 7733362: закрываем по фону только если нажатие началось на фоне,
+    // а не внутри окна с переносом курсора наружу.
+    overlay.addEventListener('pointerdown', function (e) {
+      overlay._downOnOverlay = e.target === overlay;
+    });
     overlay.addEventListener('click', function (e) {
-      if (e.target === overlay) close();
+      if (e.target === overlay && overlay._downOnOverlay) close();
     });
 
     overlay._onKeydown = function (e) {
@@ -590,12 +605,35 @@
   // --- HTML секций ---
 
   function securityNoticeHtml() {
+    // 7733344: текст не должен противоречить статусу облачной копии.
+    var last = null;
+    var channel = '';
+    try {
+      if (window.CloudSync) {
+        if (typeof window.CloudSync.getLastBackupAt === 'function') {
+          last = window.CloudSync.getLastBackupAt();
+        }
+        if (typeof window.CloudSync.storageInfo === 'function') {
+          channel = window.CloudSync.storageInfo().channel || '';
+        }
+      }
+    } catch (err) { last = null; }
+
+    var whereText = last
+      ? (channel === 'file'
+          ? 'Ваши данные хранятся на этом устройстве и в облачной папке.'
+          : 'Ваши данные хранятся на этом устройстве и в облачном хранилище ВКонтакте.')
+      : 'Ваши данные хранятся только на этом устройстве.';
+    var warnText = last
+      ? 'При очистке браузера данные можно восстановить из облачной копии. Для надёжности регулярно делайте резервную копию.'
+      : 'При очистке браузера или переустановке приложения данные будут потеряны. Регулярно делайте резервную копию!';
+
     return '<div class="card backup-security">' +
       '<div class="backup-security__icon" aria-hidden="true">\u26A0\uFE0F</div>' +
       '<div class="backup-security__body">' +
         '<h3 class="backup-security__title">Где хранятся данные</h3>' +
-        '<p class="backup-security__text">Ваши данные хранятся только на этом устройстве.</p>' +
-        '<p class="backup-security__text">При очистке браузера или переустановке приложения данные будут потеряны. Регулярно делайте резервную копию!</p>' +
+        '<p class="backup-security__text">' + whereText + '</p>' +
+        '<p class="backup-security__text">' + warnText + '</p>' +
         '<p class="backup-security__text" style="margin-top:8px;">' +
           '<a href="privacy.html" target="_blank" rel="noopener noreferrer">Политика конфиденциальности</a> · ' +
           '<a href="terms.html" target="_blank" rel="noopener noreferrer">Пользовательское соглашение</a>' +
@@ -843,12 +881,41 @@
     var transport = window.Family && window.Family.transportInfo ? window.Family.transportInfo() : { channel: 'none', label: '' };
 
     if (!inFam) {
+      var pending = window.Family && window.Family.pendingInvite ? window.Family.pendingInvite() : null;
+      var pendingHtml = pending
+        ? '<div class="backup-family__pending" style="margin-bottom:var(--space-3);">' +
+            '<p class="backup-section__desc">Вас пригласили в семью' +
+              (pending.name ? ' «' + esc(pending.name) + '»' : '') + '. ' +
+              'Выберите файл семьи (.json), который прислал администратор вместе со ссылкой.' +
+            '</p>' +
+            '<button type="button" class="btn btn--primary w-full" data-family-action="join-pending">' +
+              'Выбрать файл семьи' +
+            '</button>' +
+            '<button type="button" class="btn btn--secondary w-full" data-family-action="cancel-pending" ' +
+              'style="margin-top:var(--space-2);">Отмена</button>' +
+          '</div>'
+        : '';
+      var undoInfo = window.Family && window.Family.canUndoLeave && window.Family.canUndoLeave()
+        ? (window.Family.leaveUndoInfo ? window.Family.leaveUndoInfo() : { name: '' })
+        : null;
+      var undoHtml = undoInfo
+        ? '<div class="backup-family__undo" style="margin-bottom:var(--space-3);">' +
+            '<p class="backup-section__desc">Вы недавно вышли из семьи' +
+              (undoInfo && undoInfo.name ? ' «' + esc(undoInfo.name) + '»' : '') + '.' +
+            '</p>' +
+            '<button type="button" class="btn btn--secondary w-full" data-family-action="undo-leave">' +
+              'Вернуть семью' +
+            '</button>' +
+          '</div>'
+        : '';
       return '<div class="card backup-section pro-only" style="animation-delay:0.22s">' +
           '<h3 class="backup-section__title">Семейный доступ ' +
             '<span class="pro-badge">PRO</span></h3>' +
           '<p class="backup-section__desc">' +
             'Ведите коммунальные платежи, показания счётчиков и общие дела вместе с близкими. Синхронизация через общий файл.' +
           '</p>' +
+          pendingHtml +
+          undoHtml +
           '<div class="backup-family__create-form">' +
             '<div class="premium-input-wrap" style="margin-bottom:var(--space-3);">' +
               '<span class="premium-input-icon">' +
@@ -2541,6 +2608,24 @@
       leaveBtn.addEventListener('click', handleFamilyLeave);
     }
 
+    var undoBtn = el.querySelector('[data-family-action="undo-leave"]');
+    if (undoBtn) {
+      undoBtn.addEventListener('click', handleFamilyUndoLeave);
+    }
+
+    var pendingBtn = el.querySelector('[data-family-action="join-pending"]');
+    if (pendingBtn) {
+      pendingBtn.addEventListener('click', handleFamilyJoinPending);
+    }
+
+    var cancelPendingBtn = el.querySelector('[data-family-action="cancel-pending"]');
+    if (cancelPendingBtn) {
+      cancelPendingBtn.addEventListener('click', function () {
+        if (window.Family && window.Family.clearPendingInvite) { window.Family.clearPendingInvite(); }
+        render();
+      });
+    }
+
     var removeBtns = el.querySelectorAll('[data-family-action="remove-member"]');
     for (var i = 0; i < removeBtns.length; i++) {
       removeBtns[i].addEventListener('click', handleFamilyRemoveMember);
@@ -2577,24 +2662,44 @@
     if (!window.Family) return;
 
     window.Family.activeFamily().then(function (fam) {
-      if (!fam) { return; }
-      var link = window.Family.inviteLink(fam);
-      // Ссылка живёт в отдельном блоке с переносом строк: длинный URL
-      // больше не вылезает за границы карточки (баг 7731929).
+      if (!fam) { return null; }
+      // 7733349: в Сети у получателя нет доступа к общему файлу админа,
+      // поэтому короткий снимок семьи кладём прямо в ссылку. Если семья
+      // большая — ссылка остаётся без снимка, а файл семьи скачиваем.
+      return window.Family.buildFamilySnapshot().then(function (snap) {
+        return { fam: fam, snap: snap };
+      }).catch(function () {
+        return { fam: fam, snap: null };
+      });
+    }).then(function (res) {
+      if (!res) { return; }
+      var link = window.Family.inviteLink(res.fam, res.snap);
+      var parsed = window.Family.parseInviteUrl ? window.Family.parseInviteUrl(link) : null;
+      var hasSnap = Boolean(parsed && parsed.snap);
       var linkBox = el.querySelector('[data-family-invite]');
       if (linkBox) {
         linkBox.textContent = link;
         linkBox.hidden = false;
       }
+      var note = hasSnap
+        ? 'Ссылка скопирована'
+        : 'Семья большая: данные в ссылку не поместились. Мы скачали файл семьи — отправьте его вместе со ссылкой, получатель загрузит файл по ссылке.';
+      if (!hasSnap && res.snap && window.Family.downloadFamilySnapshot) {
+        window.Family.downloadFamilySnapshot(res.snap);
+      }
       if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
         navigator.clipboard.writeText(link).then(function () {
-          showStatus(el, 'family', 'Ссылка скопирована', 'ok');
-          if (window.VK && window.VK.notify) { window.VK.notify('Ссылка-приглашение скопирована', 'success'); }
+          showStatus(el, 'family', note, hasSnap ? 'ok' : 'info');
+          if (window.VK && window.VK.notify) {
+            window.VK.notify(hasSnap ? 'Ссылка-приглашение скопирована' : 'Ссылка скопирована, файл семьи скачан',
+              hasSnap ? 'success' : 'info');
+          }
         }).catch(function () {
-          showStatus(el, 'family', 'Ссылка для приглашения показана ниже', 'info');
+          showStatus(el, 'family', hasSnap ? 'Ссылка для приглашения показана ниже'
+            : note, 'info');
         });
       } else {
-        showStatus(el, 'family', 'Ссылка для приглашения показана ниже', 'info');
+        showStatus(el, 'family', hasSnap ? 'Ссылка для приглашения показана ниже' : note, 'info');
       }
     });
   }
@@ -2631,18 +2736,76 @@
     });
   }
 
+  function buildFamilyLeaveConfirmCard(familyName) {
+    return '<h2 class="modal-content__title">Покинуть семью?</h2>' +
+      '<p class="modal-content__text">Вы выйдете из семьи' +
+        (familyName ? ' «' + esc(familyName) + '»' : '') + '. ' +
+        'Общие записи останутся у вас и станут личными. Семью можно будет вернуть кнопкой «Вернуть семью».</p>' +
+      '<div class="flex gap-3 mt-4">' +
+        '<button type="button" class="btn btn--secondary" style="flex:1" data-family-confirm="cancel">Отмена</button>' +
+        '<button type="button" class="btn btn--danger" style="flex:1" data-family-confirm="leave">Покинуть</button>' +
+      '</div>';
+  }
+
   function handleFamilyLeave() {
     var el = getAppEl();
     if (!el) return;
     if (!isPro()) { denyPro(el, 'family'); return; }
     if (!window.Family) return;
 
-    window.Family.leave().then(function (res) {
+    var famName = window.Family.activeName ? window.Family.activeName() : '';
+    openModal(buildFamilyLeaveConfirmCard(famName), function (card, close) {
+      var cancelBtn = card.querySelector('[data-family-confirm="cancel"]');
+      if (cancelBtn) { cancelBtn.addEventListener('click', close); }
+      var leaveBtn = card.querySelector('[data-family-confirm="leave"]');
+      if (leaveBtn) {
+        leaveBtn.addEventListener('click', function () {
+          leaveBtn.disabled = true;
+          close();
+          window.Family.leave().then(function (res) {
+            if (res.ok) {
+              pendingStatus = { key: 'family', msg: res.message, level: 'ok' };
+              render();
+            } else {
+              var cur = getAppEl();
+              if (cur) { showStatus(cur, 'family', res.message, 'error'); }
+            }
+          });
+        });
+      }
+    });
+  }
+
+  function handleFamilyUndoLeave() {
+    var el = getAppEl();
+    if (!el) return;
+    if (!isPro()) { denyPro(el, 'family'); return; }
+    if (!window.Family || !window.Family.undoLeave) return;
+
+    window.Family.undoLeave().then(function (res) {
       if (res.ok) {
         pendingStatus = { key: 'family', msg: res.message, level: 'ok' };
         render();
       } else {
         showStatus(el, 'family', res.message, 'error');
+      }
+    });
+  }
+
+  function handleFamilyJoinPending() {
+    var el = getAppEl();
+    if (!el) return;
+    if (!isPro()) { denyPro(el, 'family'); return; }
+    if (!window.Family || !window.Family.completePendingInvite) return;
+
+    window.Family.completePendingInvite().then(function (res) {
+      if (res && res.ok) {
+        pendingStatus = { key: 'family', msg: res.message, level: 'ok' };
+        render();
+      } else if (res && res.cancelled) {
+        showStatus(el, 'family', res.message, 'info');
+      } else {
+        showStatus(el, 'family', (res && res.message) || 'Не удалось вступить в семью.', 'error');
       }
     });
   }

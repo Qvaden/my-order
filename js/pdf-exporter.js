@@ -191,7 +191,9 @@
     var start;
 
     if (period === 'year') {
-      start = new Date(now.getFullYear() - 1, now.getMonth(), 1);
+      // 7733342: ровно 12 календарных месяцев вместе с текущим, как в
+      // js/stats.js (баг 7731851), а не 13.
+      start = new Date(now.getFullYear(), now.getMonth() - 11, 1);
       period = 'year';
     } else if (period === '3months') {
       start = new Date(now.getFullYear(), now.getMonth() - 2, 1);

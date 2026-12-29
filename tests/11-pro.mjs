@@ -536,10 +536,10 @@ const locked = await (async () => {
   await p.evaluate(async () => {
     await window.Security.setPin('4917');
     // setPin разблокирует текущую сессию (иначе каждый ввод PIN
-    // заканчивал бы переспросом). Нас интересует СЛЕДУЮЩИЙ запуск,
-    // поэтому сессионную метку снимаем руками — ровно то, что делает
-    // закрытие вкладки у реального пользователя.
-    sessionStorage.removeItem('myorder_pin_unlocked');
+    // заканчивал бы переспросом). Нас интересует СЛЕДУЮЩИЙ запуск:
+    // 7733352 — разблокировка живёт только в памяти, поэтому перезапуск
+    // страницы снова требует PIN (а не sessionStorage).
+    window.Security.lock();
   });
   // goto() на тот же путь с другим hash — ЭТО НЕ перезагрузка (браузер
   // делает только hashchange), а блокировка вешается именно на старте.
@@ -556,6 +556,7 @@ const locked = await (async () => {
     cardsVisible: [].slice.call(document.querySelectorAll('.payment-card, .empty-state'))
       .filter((el) => el.offsetParent !== null).length,
     canScroll: getComputedStyle(document.body).overflow,
+    unlocked: window.Security.isUnlocked(),
     session: sessionStorage.getItem('myorder_pin_unlocked')
   }));
 
@@ -591,6 +592,7 @@ const locked = await (async () => {
   await p.waitForTimeout(700);
   const unlocked = await p.evaluate(() => ({
     overlay: !!document.querySelector('.pin-overlay'),
+    unlocked: window.Security.isUnlocked(),
     session: sessionStorage.getItem('myorder_pin_unlocked'),
     rendered: !!document.querySelector('.payment-card, .empty-state')
   }));
@@ -607,8 +609,9 @@ check('11.7.7 Escape блокировку не снимает', locked.afterEsca
 check('11.7.8 пять ошибок подряд → пауза 30 с и кнопка отключена',
   locked.wrongBlocked && locked.cooldown.left > 20000 && locked.cooldown.disabled,
   { left: locked.cooldown.left, line: locked.cooldown.line });
-check('11.7.9 верный PIN снимает оверлей и открывает раздел',
-  !locked.unlocked.overlay && locked.unlocked.session === '1' && locked.unlocked.rendered, locked.unlocked);
+check('11.7.9 верный PIN снимает оверлей и открывает раздел (метка только в памяти, 7733352)',
+  !locked.unlocked.overlay && locked.unlocked.unlocked === true &&
+  locked.unlocked.session === null && locked.unlocked.rendered, locked.unlocked);
 check('11.7.10 в сценарии PIN консоль приложения чистая', locked.bad.length === 0, locked.bad.slice(0, 5));
 
 const pinWrongSaysWrong = await page.evaluate(async () => {

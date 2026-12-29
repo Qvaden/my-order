@@ -275,8 +275,11 @@
       }, 200);
     }
 
+    overlay.addEventListener('pointerdown', function (e) {
+      overlay._downOnOverlay = e.target === overlay;
+    });
     overlay.addEventListener('click', function (e) {
-      if (e.target === overlay || e.target.closest('[data-action="close"]')) {
+      if ((e.target === overlay && overlay._downOnOverlay) || e.target.closest('[data-action="close"]')) {
         close();
         return;
       }
@@ -347,6 +350,14 @@
    */
   function openAddModal() {
     var selectedIcon = '🏡';
+    var placeholders = {
+      '🏡': 'Например: Любимая дача',
+      '🏢': 'Например: Квартира',
+      '🚗': 'Например: Гараж',
+      '🏬': 'Например: Офис',
+      '🏠': 'Например: Дом',
+      '🔑': 'Например: Аренда'
+    };
 
     var overlay = document.createElement('div');
     overlay.className = 'modal-overlay';
@@ -378,7 +389,7 @@
           '<label class="form-label" for="prop-new-name">Название</label>' +
           '<span class="prop-name-counter" id="prop-name-counter" aria-live="polite">0 / 32</span>' +
         '</div>' +
-        '<input type="text" class="form-input" id="prop-new-name" placeholder="Например: Любимая дача" maxlength="32" autocomplete="off">' +
+        '<input type="text" class="form-input" id="prop-new-name" placeholder="' + placeholders[selectedIcon] + '" maxlength="32" autocomplete="off">' +
         '<div class="form-error" id="prop-name-error" role="alert"></div>' +
       '</div>' +
       '<div style="display:flex;gap:var(--space-2);">' +
@@ -413,6 +424,11 @@
         card.querySelectorAll('[data-picon]').forEach(function (c) { c.classList.remove('chip--active'); });
         chip.classList.add('chip--active');
         selectedIcon = chip.getAttribute('data-picon');
+        // 7733354: плейсхолдер подсказывает пример под выбранную категорию
+        var propInput = card.querySelector('#prop-new-name');
+        if (propInput) {
+          propInput.placeholder = placeholders[selectedIcon] || 'Например: Название объекта';
+        }
       });
     });
 
@@ -473,8 +489,11 @@
       close();
     });
 
+    overlay.addEventListener('pointerdown', function (e) {
+      overlay._downOnOverlay = e.target === overlay;
+    });
     overlay.addEventListener('click', function (e) {
-      if (e.target === overlay || e.target.closest('[data-action="close"]')) {
+      if ((e.target === overlay && overlay._downOnOverlay) || e.target.closest('[data-action="close"]')) {
         close();
       }
     });

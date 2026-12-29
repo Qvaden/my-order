@@ -21,13 +21,27 @@
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
+  /**
+   * Относится ли платёж к расходам на жильё и ЖКУ для справки 3-НДФЛ.
+   * «Личные», «Подписки», «Кредиты» и прочие категории сюда не входят
+   * (отчёт VK Testers 7733353: билет в кино больше не попадает в справку).
+   * @param {Object} p
+   * @returns {boolean}
+   */
+  function isHousingPayment(p) {
+    var category = String((p && p.category) || '').toLowerCase();
+    if (!category) { return false; }
+    return /коммунальн|жку|жкх|жиль|квартплат|капремонт/.test(category);
+  }
+
   function getPaidYear(year) {
     var targetYear = String(year || new Date().getFullYear());
     return window.DB.getAll('payments').then(function (all) {
       return {
         year: targetYear,
         payments: (all || []).filter(function (p) {
-          return p.status === 'paid' && p.date && p.date.indexOf(targetYear) === 0;
+          return p.status === 'paid' && p.date && p.date.indexOf(targetYear) === 0 &&
+            isHousingPayment(p);
         })
       };
     });
@@ -196,7 +210,8 @@
 
     return window.DB.getAll('payments').then(function (all) {
       var paidYear = (all || []).filter(function (p) {
-        return p.status === 'paid' && p.date && p.date.indexOf(String(targetYear)) === 0;
+        return p.status === 'paid' && p.date && p.date.indexOf(String(targetYear)) === 0 &&
+          isHousingPayment(p);
       });
 
       var totalKopecks = 0;

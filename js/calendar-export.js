@@ -307,10 +307,9 @@
       item.statusLabel = 'ожидает оплаты';
       item.privateLabel = item.name + ' — ' + item.amountLabel;
 
-      // Регулярный платёж ставим вечером: коммуналку и подписки обычно
-      // закрывают после работы, а не в 9 утра
-      var recurring = record.frequency && record.frequency !== 'once';
-      item.dueTime = recurring ? '19:00' : time.hhmm;
+      // Время всех платежей, включая регулярные, берётся из настройки
+      // «Время событий» (отчёт 7733351: 09:00 больше не превращается в 19:00).
+      item.dueTime = time.hhmm;
       if (record.frequency === 'monthly') { item.rrule = 'FREQ=MONTHLY'; }
       else if (record.frequency === 'quarterly') { item.rrule = 'FREQ=MONTHLY;INTERVAL=3'; }
       else if (record.frequency === 'yearly') { item.rrule = 'FREQ=YEARLY'; }
@@ -321,6 +320,7 @@
     } else {
       // Документ — событие на весь день: «срок 15 ноября», без времени
       item.dueTime = null;
+      item.reminderDays = record.reminderDays;
       item.privateLabel = item.name;
       item.statusLabel = 'срок действия';
     }
@@ -437,6 +437,12 @@
     var out = [];
 
     if (item.type === 'document') {
+      // «Не напоминать» (0) — событие остаётся сроком в календаре, но без
+      // VALARM (отчёт 7733348).
+      if (item.reminderDays !== undefined && item.reminderDays !== null &&
+          Number(item.reminderDays) === 0) {
+        return [];
+      }
       var lead = Number(prefs.leadDays) || 7;
       out.push('-P' + lead + 'D');
       if (lead > 1) { out.push('-P1D'); }

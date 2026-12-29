@@ -16,8 +16,8 @@
  *   • Инкремент задержки после ошибок: 5 неудач → пауза 30 секунд.
  *   • Восстановление: подтверждение привязанного VK ID (он был виден при
  *     установке PIN) ИЛИ полное удаление данных с двумя подтверждениями.
- *   • Разблокика живёт в sessionStorage: F5 не требует вводить PIN заново,
- *     но новая вкладка/перезапуск приложения — требует.
+ *   • Разблокировка живёт только в памяти вкладки: перезагрузка (F5) и
+ *     новый запуск снова спрашивают PIN (отчёт VK Testers 7733352).
  *
  * PIN — свойство PRO. После истечения подписки данные остаются доступными
  * (CRUD блокировать нельзя), а PIN-настройка скрывается; сам хэш не удаляем,
@@ -38,9 +38,6 @@
 
   /** @const {string} ключ VK Storage для синхронизации PIN между устройствами */
   var PIN_VK_KEY = 'myorder_pin_cloud';
-
-  /** @const {string} ключ sessionStorage: текущая сессия разблокирована */
-  var UNLOCK_KEY = 'myorder_pin_unlocked';
 
   /** @const {string} ключ localStorage: привязанный VK ID (подсказка восстановления) */
   var RECOVERY_KEY = 'myorder_pin_recovery';
@@ -69,6 +66,13 @@
 
   /** @type {number} неудачных попыток в текущей сессии показа */
   var attempts = 0;
+
+  /**
+   * Разблокирована ли текущая загрузка приложения. Намеренно в памяти, а не
+   * в sessionStorage: иначе после F5 PIN не спрашивался (отчёт 7733352).
+   * @type {boolean}
+   */
+  var unlockedInMemory = false;
 
   /* ================================================================
      3. ХРАНИЛИЩЕ
@@ -469,17 +473,17 @@
      ================================================================ */
 
   function unlockSession() {
-    try { sessionStorage.setItem(UNLOCK_KEY, '1'); } catch (err) { /* приватный режим */ }
+    unlockedInMemory = true;
   }
 
   function lockSession() {
-    try { sessionStorage.removeItem(UNLOCK_KEY); } catch (err) { /* игнорируем */ }
+    unlockedInMemory = false;
     attempts = 0;
   }
 
-  /** @returns {boolean} разблокирована ли текущая сессия */
+  /** @returns {boolean} разблокирована ли текущая загрузка приложения */
   function isUnlocked() {
-    try { return sessionStorage.getItem(UNLOCK_KEY) === '1'; } catch (err) { return true; }
+    return unlockedInMemory;
   }
 
   /** Нужен ли ввод PIN прямо сейчас. */

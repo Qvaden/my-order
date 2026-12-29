@@ -72,6 +72,12 @@
     return null;
   }
 
+  function escHtml(value) {
+    return String(value === null || value === undefined ? '' : value)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
   function parseQuickInput(text) {
     if (!text || typeof text !== 'string') return null;
     var raw = text.trim();
@@ -79,9 +85,42 @@
 
     var lower = raw.toLowerCase();
 
-    // 1. Счётчики: слова-маркеры воды/света/газа + число показания
+    // Платёжные маркеры: валюта (в т.ч. «руб.» с точкой — 7733356), слово
+    // действия или срок «до/на N». Они важнее счётчика: «Оплатить
+    // электричество 340 ₽ до 5» — это платёж, а не показание (7733359).
+    var hasCurrency = /₽|(?:^|[^а-яё])(?:руб(?:\.|лей|ля|ль)?|р\.?)(?=$|[^а-яё])/i.test(lower);
+    var hasPaymentWord = /оплат|заплат|платеж|платёж|квитанц/i.test(lower);
+
+    var dueToken = null;
+    var paymentBody = raw;
+    var dueMatch = /\s+(?:до|на)\s+(\d{1,2}(?:[./]\d{1,2}(?:[./]\d{2,4})?)?)\s*$/i.exec(paymentBody);
+    if (dueMatch) {
+      dueToken = dueMatch[1];
+      paymentBody = paymentBody.slice(0, dueMatch.index).trim();
+    }
+
+    // 1. Платёж: «Название 650 руб.», «Название 340 ₽», «Название 650 до 25»
+    var payMatch = /^(.+?)\s+(\d+(?:\s*\d+)*(?:[.,]\d{1,2})?)\s*(₽|руб(?:\.|лей|ля|ль)?\.?|р\.?)?\s*$/i.exec(paymentBody);
+    var payment = null;
+    if (payMatch && !/^(купить|позвонить|сделать|убрать|помыть|починить|проверить|заменить)\b/i.test(payMatch[1].trim())) {
+      var title = payMatch[1].trim();
+      var amountNum = parseFloat(payMatch[2].replace(/\s/g, '').replace(',', '.'));
+      if (amountNum > 0 && title.length >= 2) {
+        payment = {
+          title: title,
+          amount: amountNum,
+          currency: payMatch[3] || '',
+          dateToken: dueToken
+        };
+      }
+    }
+
+    var paymentIntent = hasCurrency || hasPaymentWord || Boolean(dueToken);
+
+    // 2. Счётчики: слова-маркеры воды/света/газа + число показания.
+    // Без платёжных маркеров («Свет 340» по-прежнему показание счётчика).
     var meterMatch = lower.match(/(горячая\s+вода|холодная\s+вода|вода(?:\s+(?:гор|хол)[а-я]*)?|свет|электроэнергия|электричество|газ|отопление)\s*[:=]?\s*(\d+[.,]?\d*)/i);
-    if (meterMatch) {
+    if (meterMatch && !paymentIntent) {
       var meterKey = meterMatch[1].trim();
       var readingVal = parseFloat(meterMatch[2].replace(',', '.'));
       var meterType = 'electricity';
@@ -106,34 +145,27 @@
       };
     }
 
-    // 2. Платежи: сумма (руб/₽/р или просто число от 50 до 1000000)
-    var paymentMatch = lower.match(/([а-яёa-z0-9\s-]+?)\s+(\d+(?:\s*\d+)?(?:[.,]\d{1,2})?)\s*(?:₽|руб|р)?(?:\s+(?:до|на)\s+(\d{1,2}(?:[./]\d{1,2}(?:[./]\d{2,4})?)?))?$/i);
-    if (paymentMatch && !/^(купить|позвонить|сделать|убрать|помыть|починить)/i.test(paymentMatch[1])) {
-      var title = paymentMatch[1].trim();
-      var amountNum = parseFloat(paymentMatch[2].replace(/\s/g, '').replace(',', '.'));
-
-      if (amountNum > 0 && title.length >= 2) {
-        var today = new Date();
-        var targetDate = parseQuickDate(paymentMatch[3], today);
-        if (!targetDate) {
-          return {
-            type: 'error',
-            previewText: 'Такой даты не существует. Укажите день от 1 до 31 или дату в формате ДД.ММ.ГГГГ.'
-          };
-        }
-
+    if (payment) {
+      var today = new Date();
+      var targetDate = parseQuickDate(payment.dateToken, today);
+      if (!targetDate) {
         return {
-          type: 'payment',
-          data: {
-            title: capitalize(title),
-            amount: Math.round(amountNum * 100),
-            date: targetDate,
-            category: guessCategory(title),
-            status: 'pending'
-          },
-          previewText: 'Платёж «' + capitalize(title) + '»: ' + amountNum + ' ₽ (срок: ' + targetDate + ')'
+          type: 'error',
+          previewText: 'Такой даты не существует. Укажите день от 1 до 31 или дату в формате ДД.ММ.ГГГГ.'
         };
       }
+
+      return {
+        type: 'payment',
+        data: {
+          title: capitalize(payment.title),
+          amount: Math.round(payment.amount * 100),
+          date: targetDate,
+          category: guessCategory(payment.title),
+          status: 'pending'
+        },
+        previewText: 'Платёж «' + capitalize(payment.title) + '»: ' + payment.amount + ' ₽ (срок: ' + targetDate + ')'
+      };
     }
 
     // 3. Дела / Задачи (всё остальное)
@@ -156,7 +188,7 @@
   function guessCategory(title) {
     var t = title.toLowerCase();
     // Значения обязаны совпадать со списком категорий платежей (баг 7731876).
-    if (/свет|вода|газ|отопление|жку|жкх|квартплата|капремонт/i.test(t)) return 'Коммунальные';
+    if (/свет|вода|газ|отопление|электрич|электро|жку|жкх|квартплата|капремонт/i.test(t)) return 'Коммунальные';
     if (/телефон|мобильн|связь|сим/i.test(t)) return 'Мобильная связь';
     if (/интернет|тв|провайдер/i.test(t)) return 'Интернет';
     if (/кредит|ипотека|банк|займ/i.test(t)) return 'Кредиты';
@@ -351,8 +383,9 @@
       '<div class="quick-add-box" data-quick-box="true">' +
         '<span class="quick-add-box__icon" aria-hidden="true">⚡</span>' +
         '<input type="text" class="quick-add-box__input" data-quick-input="true" ' +
-          'placeholder="Умная строка: «Свет 340», «Интернет 650 до 25» или дело..." ' +
-          'aria-label="Умная строка быстрого добавления">' +
+          'placeholder="Свет 340" ' +
+          'title="Например: «Свет 340», «Интернет 650 до 25» или дело" ' +
+          'aria-label="Умная строка: свет 340, интернет 650 до 25 или дело">' +
         '<button type="button" class="quick-add-box__voice" data-voice-btn="true" aria-label="Голосовой ввод" title="Сказать голосом">🎙️</button>' +
         '<button type="button" class="quick-add-box__btn" data-quick-btn="true">Добавить</button>' +
       '</div>' +
@@ -390,7 +423,7 @@
         previewWrap.style.display = 'block';
         var isErr = parsed.type === 'error';
         previewWrap.innerHTML = '<div class="quick-add-preview"' + (isErr ? ' style="color:var(--color-error);"' : '') + '>' +
-          '<span>' + (isErr ? '⚠️ ' : '✨ ') + parsed.previewText + '</span>' +
+          '<span>' + (isErr ? '⚠️ ' : '✨ ') + escHtml(parsed.previewText) + '</span>' +
           (isErr ? '' : '<small style="color:var(--text-secondary);">' + (isPro() ? 'PRO' : 'Тест') + '</small>') +
           '</div>';
       }

@@ -1671,8 +1671,11 @@
         }
       });
 
+      overlay.addEventListener('pointerdown', function (e) {
+        overlay._downOnOverlay = e.target === overlay;
+      });
       overlay.addEventListener('click', function (e) {
-        if (e.target === overlay) {
+        if (e.target === overlay && overlay._downOnOverlay) {
           finishTour();
         }
       });

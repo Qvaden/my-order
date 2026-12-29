@@ -107,25 +107,25 @@
     if (!raw) return '';
     var safe = esc(raw);
 
-    // 1. Жирный: **текст**
-    safe = safe.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+    // 1. Жирный: **текст** (в том числе многострочный — отчёт 7733358)
+    safe = safe.replace(/\*\*([\s\S]+?)\*\*/g, '<strong>$1</strong>');
 
     // 2. Курсив: *текст*
-    safe = safe.replace(/\*([^\*]+?)\*/g, '<em>$1</em>');
+    safe = safe.replace(/\*([\s\S]+?)\*/g, '<em>$1</em>');
 
     // 3. Зачёркнутый: ~~текст~~
-    safe = safe.replace(/~~(.+?)~~/g, '<del class="task-del">$1</del>');
+    safe = safe.replace(/~~([\s\S]+?)~~/g, '<del class="task-del">$1</del>');
 
     // 4. Маркер: ==текст==
-    safe = safe.replace(/==(.+?)==/g, '<mark class="task-mark">$1</mark>');
+    safe = safe.replace(/==([\s\S]+?)==/g, '<mark class="task-mark">$1</mark>');
 
     // 5. Цветной текст: {color:red}текст{/color}
-    safe = safe.replace(/\{color:(red|green|blue|orange|purple)\}(.+?)\{\/color\}/gi, function (_, c, t) {
+    safe = safe.replace(/\{color:(red|green|blue|orange|purple)\}([\s\S]+?)\{\/color\}/gi, function (_, c, t) {
       return '<span class="task-color task-color--' + c.toLowerCase() + '">' + t + '</span>';
     });
 
     // 6. Фон/бейдж: {bg:yellow}текст{/bg}
-    safe = safe.replace(/\{bg:(yellow|green|blue|pink|purple)\}(.+?)\{\/bg\}/gi, function (_, b, t) {
+    safe = safe.replace(/\{bg:(yellow|green|blue|pink|purple)\}([\s\S]+?)\{\/bg\}/gi, function (_, b, t) {
       return '<span class="task-badge-hl task-badge-hl--' + b.toLowerCase() + '">' + t + '</span>';
     });
 

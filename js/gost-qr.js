@@ -290,8 +290,11 @@
       renderQrView();
     });
 
+    overlay.addEventListener('pointerdown', function (e) {
+      overlay._downOnOverlay = e.target === overlay;
+    });
     overlay.addEventListener('click', function (e) {
-      if (e.target === overlay) close();
+      if (e.target === overlay && overlay._downOnOverlay) close();
       var act = e.target.closest('[data-gost-action]');
       if (act) {
         var a = act.getAttribute('data-gost-action');

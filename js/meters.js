@@ -598,7 +598,8 @@
    * @param {string} innerHtml — содержимое карточки
    * @param {function(HTMLElement, function(): void): void} onMount
    */
-  function openModal(innerHtml, onMount) {
+  function openModal(innerHtml, onMount, options) {
+    options = options || {};
     // Защита от «стопки» одинаковых диалогов (Этап 11, баг №6): быстрый
     // повторный клик по той же кнопке открывал несколько идентичных окон,
     // и закрытие одного оставляло висеть остальные. Диалог с тем же
@@ -632,8 +633,14 @@
       closeModal(overlay);
     }
 
+    // 7733362: закрываем по фону только если нажатие началось на фоне.
+    // 7733357: форму счётчика клик по фону не закрывает вовсе.
+    overlay.addEventListener('pointerdown', function (e) {
+      overlay._downOnOverlay = e.target === overlay;
+    });
     overlay.addEventListener('click', function (e) {
-      if (e.target === overlay) { close(); }
+      if (options.closeOnBackdrop === false) { return; }
+      if (e.target === overlay && overlay._downOnOverlay) { close(); }
     });
 
     // Escape закрывает только верхнюю (последнюю открытую) модалку
@@ -719,7 +726,7 @@
 
   /** Открывает форму добавления счётчика */
   function openAddMeterForm() {
-    openModal(meterFormHtml(), bindMeterForm);
+    openModal(meterFormHtml(), bindMeterForm, { closeOnBackdrop: false });
   }
 
   /**

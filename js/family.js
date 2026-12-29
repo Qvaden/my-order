@@ -49,6 +49,15 @@
   /** @const {string} ключ settings: локальный id пользователя */
   var KEY_LOCAL_UID = 'myorder_local_uid';
 
+  /** @const {string} ключ localStorage: ожидающее приглашение без снимка */
+  var KEY_PENDING_INVITE = 'myorder_family_pending_invite';
+
+  /** @const {string} ключ localStorage: можно вернуть семью после выхода */
+  var KEY_LEAVE_UNDO = 'myorder_family_leave_undo';
+
+  /** @const {number} предел длины снимка семьи в ссылке-приглашении */
+  var INVITE_SNAP_LIMIT = 3000;
+
   /** @const {number} tombstone «помнит» удаления столько суток */
   var TOMBSTONE_TTL_DAYS = 120;
 
@@ -364,6 +373,8 @@
       .then(function () { return writeSetting(SET_ACTIVE, family.id); })
       .then(function () {
         activeCache = family;
+        lsRemove(KEY_LEAVE_UNDO);
+        clearPendingInvite();
         bind();
         return pushNow({ silent: true }).then(function () {
           console.info('[Family] Семья «' + clean + '» создана, участников 1.');
@@ -388,13 +399,50 @@
    * @param {Object} family
    * @returns {string}
    */
-  function inviteLink(family) {
+  /**
+   * Компактный base64url для снимка семьи в hash ссылки-приглашения.
+   * @param {Object} snap @returns {string}
+   */
+  function encodeInviteSnapshot(snap) {
+    var json = JSON.stringify(snap);
+    var bin = unescape(encodeURIComponent(json));
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  /**
+   * @param {string} str @returns {?Object}
+   */
+  function decodeInviteSnapshot(str) {
+    try {
+      var b64 = String(str || '').replace(/-/g, '+').replace(/_/g, '/');
+      while (b64.length % 4) { b64 += '='; }
+      var json = decodeURIComponent(escape(atob(b64)));
+      var snap = JSON.parse(json);
+      return looksLikeFamilySnapshot(snap) ? snap : null;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function inviteLink(family, snapshot) {
     if (!family) { return ''; }
 
     var params = new URLSearchParams();
     params.set('key', family.sharedDataKey);
     params.set('from', family.adminUserId);
     params.set('name', family.name);
+
+    // 7733349: в кросс-доменном iframe VK у получателя нет общего файла
+    // админа, поэтому небольшой снимок кладём в саму ссылку. Большой
+    // снимок не влезает в hash — тогда ссылка идёт отдельно от файла.
+    if (snapshot && looksLikeFamilySnapshot(snapshot)) {
+      try {
+        var encoded = encodeInviteSnapshot(snapshot);
+        if (encoded && encoded.length <= INVITE_SNAP_LIMIT) {
+          params.set('snap', encoded);
+        }
+      } catch (err) { /* ссылка без снимка */ }
+    }
 
     // Внутри VK идем на канонический адрес приложения; вне — на текущий
     // документ (локальная разработка и браузерный режим)
@@ -433,7 +481,93 @@
     var key = params.get('key') || params.get('invite');
     if (!key) { return null; }
 
-    return { key: key, from: params.get('from') || '', name: params.get('name') || '' };
+    var snap = null;
+    var snapRaw = params.get('snap');
+    if (snapRaw) {
+      snap = decodeInviteSnapshot(snapRaw);
+      if (snap && snap.family && snap.family.sharedDataKey && snap.family.sharedDataKey !== key) {
+        snap = null;
+      }
+    }
+
+    return { key: key, from: params.get('from') || '', name: params.get('name') || '', snap: snap };
+  }
+
+  /* ---------- Ожидающее приглашение и возврат после выхода ---------- */
+
+  function pendingInvite() {
+    var raw = lsGet(KEY_PENDING_INVITE);
+    if (!raw) { return null; }
+    try {
+      var p = JSON.parse(raw);
+      if (p && typeof p.key === 'string' && p.key) {
+        return { key: p.key, from: p.from || '', name: p.name || '' };
+      }
+    } catch (err) { /* битый JSON */ }
+    return null;
+  }
+
+  function setPendingInvite(invite) {
+    if (!invite || !invite.key) { return; }
+    lsSet(KEY_PENDING_INVITE, JSON.stringify({
+      key: invite.key,
+      from: invite.from || '',
+      name: invite.name || ''
+    }));
+  }
+
+  function clearPendingInvite() {
+    lsRemove(KEY_PENDING_INVITE);
+  }
+
+  /**
+   * Читает локальный файл семьи, выбранный получателем приглашения,
+   * и вступает в семью без доступа к чужой облачной папке.
+   * @returns {Promise<{ok:boolean, message:string, cancelled?:boolean}>}
+   */
+  function completePendingInvite() {
+    var p = pendingInvite();
+    if (!p) { return Promise.resolve({ ok: false, message: 'Нет активного приглашения.' }); }
+    if (!isPro()) { return Promise.resolve({ ok: false, message: 'Семейный доступ доступен только в PRO.' }); }
+
+    return pickFamilyFileViaInput().then(function (handle) {
+      if (!handle) {
+        return { ok: false, cancelled: true, message: 'Выбор файла отменён.' };
+      }
+      return handle.getFile().then(function (file) { return file.text(); })
+        .then(function (text) { return JSON.parse(text); })
+        .then(function (payload) {
+          if (!looksLikeFamilySnapshot(payload)) {
+            return { ok: false, message: 'Этот файл не похож на файл семьи «Мой Порядок».' };
+          }
+          if (payload.family.sharedDataKey !== p.key) {
+            return { ok: false, message: 'Это файл от другой семьи. Попросите администратора прислать актуальный файл.' };
+          }
+          return joinByKey(p.key, { invitedBy: p.from, snap: payload });
+        })
+        .catch(function () {
+          return { ok: false, message: 'Не удалось прочитать файл семьи. Проверьте, что это JSON-файл семьи.' };
+        });
+    });
+  }
+
+  function readLeaveUndo() {
+    var raw = lsGet(KEY_LEAVE_UNDO);
+    if (!raw) { return null; }
+    try {
+      var u = JSON.parse(raw);
+      if (u && u.family && u.family.id && u.family.sharedDataKey) { return u; }
+    } catch (err) { /* битый JSON */ }
+    return null;
+  }
+
+  function canUndoLeave() {
+    return Boolean(readLeaveUndo());
+  }
+
+  function leaveUndoInfo() {
+    var u = readLeaveUndo();
+    return u ? { name: u.family.name || '' } : null;
   }
 
   /* ================================================================
@@ -1257,7 +1391,8 @@
    * @param {string} key — sharedDataKey из ссылки
    * @param {Object} [options]
    * @param {string} [options.invitedBy] — from из ссылки (для подписи)
-   * @returns {Promise<{ok: boolean, family: ?Object, message: string}>}
+   * @param {Object} [options.snap] — снимок семьи, зашитый в ссылку
+   * @returns {Promise<{ok: boolean, family: ?Object, message: string, needsFile?: boolean}>}
    */
   function joinByKey(key, options) {
     options = options || {};
@@ -1273,8 +1408,12 @@
     }
 
     var me = myUserId();
+    var direct = (options.snap && looksLikeFamilySnapshot(options.snap) &&
+      (!options.snap.family.sharedDataKey || options.snap.family.sharedDataKey === key))
+      ? options.snap : null;
+    var payloadPromise = direct ? Promise.resolve(direct) : transportRead(key);
 
-    return transportRead(key).then(function (payload) {
+    return payloadPromise.then(function (payload) {
       if (!looksLikeFamilySnapshot(payload)) {
         // Первый по ссылке: файла ещё нет (админ не успел выгрузиться) или он
         // чужой. Создавать его вправе только админ из ссылки, поэтому ищем
@@ -1282,7 +1421,12 @@
         return window.DB.getAll('families').then(function (known) {
           var match = (known || []).filter(function (f) { return f.sharedDataKey === key; })[0];
           if (!match) {
-            return { ok: false, family: null, message: 'Общий файл семьи не найден. Попросите администратора создать семью и выгрузить данные.' };
+            return {
+              ok: false,
+              family: null,
+              needsFile: true,
+              message: 'Чтобы вступить в семью, загрузите файл семьи, который прислал администратор.'
+            };
           }
           return { ok: true, family: match, fromDisk: true };
         });
@@ -1321,6 +1465,8 @@
           return mergeRemote(payload, {});
         })
         .then(function () {
+          clearPendingInvite();
+          lsRemove(KEY_LEAVE_UNDO);
           return { ok: true, family: fam, message: 'Вы в семье «' + fam.name + '».' };
         });
     }).catch(function (err) {
@@ -1351,12 +1497,26 @@
       return Promise.resolve(true);
     }
 
-    return joinByKey(invite.key, { invitedBy: invite.from }).then(function (res) {
-      toast(res.message, res.ok ? 'success' : 'error');
-      if (res.ok && window.App) {
+    return joinByKey(invite.key, { invitedBy: invite.from, snap: invite.snap }).then(function (res) {
+      if (res.ok) {
+        clearPendingInvite();
+        toast(res.message, 'success');
         cleanInviteUrl('backup');
-        if (window.App.renderSection) { window.App.renderSection('backup'); }
-        else if (window.App.navigate) { window.App.navigate('backup'); }
+        if (window.App) {
+          if (window.App.renderSection) { window.App.renderSection('backup'); }
+          else if (window.App.navigate) { window.App.navigate('backup'); }
+        }
+      } else if (res.needsFile) {
+        // 7733349: ссылка без снимка — не тупиковая ошибка, а ожидание файла.
+        setPendingInvite(invite);
+        cleanInviteUrl('backup');
+        if (window.App) {
+          if (window.App.renderSection) { window.App.renderSection('backup'); }
+          else if (window.App.navigate) { window.App.navigate('backup'); }
+        }
+        toast(res.message, 'info');
+      } else {
+        toast(res.message, 'error');
       }
       return true;
     });
@@ -1444,7 +1604,7 @@
           return transportWrite(snap);
         });
 
-  return writeBack
+    return writeBack
       .then(function () { return saveFamily(next); })
       .then(function () { return writeSetting(SET_ACTIVE, null); })
       .then(function () {
@@ -1455,7 +1615,16 @@
         // данными, но не уносит чужие.
         return demoteSharedRecords();
       })
-      .then(function () {
+      .then(function (sharedIds) {
+        // 7733345: запоминаем семью и id записей, чтобы выход можно было
+        // отменить кнопкой «Вернуть семью».
+        try {
+          lsSet(KEY_LEAVE_UNDO, JSON.stringify({
+            at: Date.now(),
+            family: fam,
+            shared: sharedIds || {}
+          }));
+        } catch (err) { lsRemove(KEY_LEAVE_UNDO); }
         return { ok: true, message: 'Вы покинули семью «' + fam.name + '».' };
       })
       .catch(function (err) {
@@ -1464,24 +1633,81 @@
   }
 
   /**
-   * После выхода помечает все локальные записи как личные. Данные остаются у
-   * человека — уходит только флаг участия в обмене.
-   * @returns {Promise<void>}
+   * После выхода помечает все локальные общие записи как личные. Данные
+   * остаются у человека — уходит только флаг участия в обмене.
+   * @returns {Promise<Object>} id записей по хранилищам (для undo)
    */
   function demoteSharedRecords() {
-    if (!window.DB) { return Promise.resolve(); }
+    var sharedIds = {};
+    if (!window.DB) { return Promise.resolve(sharedIds); }
 
     var chain = Promise.resolve();
     SHARED_STORES.forEach(function (store) {
       chain = chain.then(function () {
         return window.DB.getAll(store).then(function (rows) {
-          var writes = (rows || []).filter(function (r) { return r.familyScope === 'family'; })
-            .map(function (r) { return window.DB.update(store, r.id, { familyScope: 'personal' }); });
+          var targets = (rows || []).filter(function (r) {
+            return r.familyScope === 'family' || r.familyScoped === true;
+          });
+          sharedIds[store] = targets.map(function (r) { return r.id; });
+          var writes = targets.map(function (r) {
+            return window.DB.update(store, r.id, { familyScope: 'personal', familyScoped: false });
+          });
           return Promise.all(writes);
         });
       });
     });
+    return chain.then(function () { return sharedIds; });
+  }
+
+  /** Возвращает общим записям семейный scope после отмены выхода. */
+  function restoreSharedRecords(sharedIds) {
+    if (!window.DB) { return Promise.resolve(); }
+    var chain = Promise.resolve();
+    SHARED_STORES.forEach(function (store) {
+      chain = chain.then(function () {
+        var ids = (sharedIds && sharedIds[store]) || [];
+        if (!ids.length) { return undefined; }
+        return Promise.all(ids.map(function (id) {
+          return window.DB.update(store, id, { familyScope: 'family', familyScoped: true })
+            .catch(function () { /* запись могли удалить */ });
+        }));
+      });
+    });
     return chain.then(function () {});
+  }
+
+  /**
+   * Отменяет последний выход из семьи: возвращает запись семьи, активную
+   * семью и семейный scope записям, которые были демотированы при выходе.
+   * @returns {Promise<{ok: boolean, family?: Object, message: string}>}
+   */
+  function undoLeave() {
+    var undo = readLeaveUndo();
+    if (!undo) { return Promise.resolve({ ok: false, message: 'Нет семьи для восстановления.' }); }
+    if (!window.DB) { return Promise.resolve({ ok: false, message: 'База данных ещё не готова.' }); }
+
+    var fam = undo.family;
+    return window.DB.get('families', fam.id)
+      .then(function (existing) {
+        if (existing) { return window.DB.update('families', fam.id, fam); }
+        return window.DB.add('families', fam);
+      })
+      .then(function () { return writeSetting(SET_ACTIVE, fam.id); })
+      .then(function () {
+        activeCache = fam;
+        return restoreSharedRecords(undo.shared || {});
+      })
+      .then(function () {
+        lsRemove(KEY_LEAVE_UNDO);
+        if (isPro()) {
+          bind();
+          try { pushNow({ silent: true }).catch(function () {}); } catch (err) { /* ок */ }
+        }
+        return { ok: true, family: fam, message: 'Вы снова в семье «' + (fam.name || '') + '».' };
+      })
+      .catch(function (err) {
+        return { ok: false, message: 'Не удалось вернуть семью: ' + (err && err.message || err) };
+      });
   }
 
   /* ================================================================
@@ -1672,6 +1898,17 @@
     parseInviteUrl: parseInviteUrl,
     handleInviteUrl: handleInviteUrl,
     joinByKey: joinByKey,
+    pendingInvite: pendingInvite,
+    completePendingInvite: completePendingInvite,
+    clearPendingInvite: clearPendingInvite,
+    downloadFamilySnapshot: function (snap) {
+      var key = snap && snap.family && snap.family.sharedDataKey;
+      return downloadFamilyJson(JSON.stringify(snap || {}),
+        'my_order_family_' + (key || 'invite') + '.json');
+    },
+    canUndoLeave: canUndoLeave,
+    leaveUndoInfo: leaveUndoInfo,
+    undoLeave: undoLeave,
     INVITE_ROUTE: INVITE_ROUTE,
 
     // Обмен

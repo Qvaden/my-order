@@ -320,8 +320,8 @@ check('12.3.5 время дела берётся из dueTime, а не из на
   ics.events.filter((e) => e.type === 'task').map((e) => e.time));
 
 const regularEvening = ics.events.find((e) => e.name === 'Коммунальные');
-check('12.3.6 регулярный платёж ставится на 19:00 — коммуналку закрывают вечером',
-  regularEvening && regularEvening.time === '19:00', regularEvening);
+check('12.3.6 регулярный платёж тоже идёт на время из настройки (09:00), а не 19:00 (7733351)',
+  regularEvening && regularEvening.time === '09:00', regularEvening);
 
 const singleMorning = ics.events.find((e) => e.name === 'Интернет');
 check('12.3.7 разовый платёж идёт на время из настройки (утро)',
@@ -365,6 +365,12 @@ check('12.4.5 каждый VALARM закрыт и содержит ACTION:DISPLA
     return (t.match(/BEGIN:VALARM/g) || []).length === (t.match(/END:VALARM/g) || []).length &&
       (t.match(/ACTION:DISPLAY/g) || []).length === (t.match(/TRIGGER:/g) || []).length;
   }), blocks.map((b) => (b.join('\n').match(/VALARM/g) || []).length));
+
+const noReminder = await page.evaluate(() => window.CalendarExport.triggersFor(
+  { type: 'document', reminderDays: 0 },
+  { leadDays: 7, showAmounts: false, eventTime: 'morning' }));
+check('12.4.6 документ с «Не напоминать» (reminderDays=0) остаётся без VALARM (7733348)',
+  JSON.stringify(noReminder) === JSON.stringify([]), noReminder);
 
 /* ================================================================
    12.5 Приватность: экран блокировки не должен ничего рассказывать

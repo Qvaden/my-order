@@ -668,8 +668,12 @@
       closeModal(overlay);
     }
 
+    // 7733362: закрываем по фону только если нажатие началось на фоне.
+    overlay.addEventListener('pointerdown', function (e) {
+      overlay._downOnOverlay = e.target === overlay;
+    });
     overlay.addEventListener('click', function (e) {
-      if (e.target === overlay) { close(); }
+      if (e.target === overlay && overlay._downOnOverlay) { close(); }
     });
 
     overlay._onKeydown = function (e) {
