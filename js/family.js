@@ -596,11 +596,11 @@
    * @returns {Promise<?Object>} handle или null (отказ)
    */
   function obtainFamilyFile(forceNew) {
+    // В кросс-доменном iframe VK и браузерах без File System Access API
+    // showSaveFilePicker падает с SecurityError (баг 7731878). Используем
+    // обычный системный выбор файла через <input type="file">.
     if (!fsaaSupported()) {
-      var reason = inCrossOriginFrame()
-        ? 'В приложении ВКонтакте выбор общего файла недоступен. Откройте приложение в браузере (vk.com/app54889953), чтобы выбрать файл семьи в облачной папке.'
-        : 'Браузер не поддерживает выбор файла. Откройте приложение в современном браузере (Chrome, Edge, Opera).';
-      return Promise.reject(new Error(reason));
+      return pickFamilyFileViaInput();
     }
     if (familyFileHandle && !forceNew) {
       return ensurePermission(familyFileHandle, 'readwrite').then(function (ok) {
@@ -608,6 +608,97 @@
       });
     }
     return pickFamilyFile();
+  }
+
+  /** Скачивает JSON общим Blob-способом (работает в iframe VK). */
+  function downloadFamilyJson(json, fileName) {
+    try {
+      var blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = fileName || 'my_order_family.json';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function () {
+        if (a.parentNode) { a.parentNode.removeChild(a); }
+        URL.revokeObjectURL(url);
+      }, 1500);
+      return true;
+    } catch (err) {
+      return false;
+    }
+  }
+
+  /**
+   * Обёртка над выбранным через <input type="file"> файлом, совместимая с
+   * API FileSystemFileHandle: getFile/createWritable/queryPermission.
+   * Запись отдаёт обновлённый JSON скачиванием Blob под тем же именем.
+   * @param {File} file
+   * @returns {Object}
+   */
+  function createInputFamilyHandle(file) {
+    var currentFile = file;
+    var handle = {
+      name: file.name || 'my_order_family.json',
+      isInputFallback: true,
+      queryPermission: function () { return Promise.resolve('granted'); },
+      requestPermission: function () { return Promise.resolve('granted'); },
+      getFile: function () { return Promise.resolve(currentFile); },
+      createWritable: function () {
+        var parts = [];
+        return Promise.resolve({
+          write: function (chunk) {
+            parts.push(chunk);
+            return Promise.resolve();
+          },
+          close: function () {
+            var json = parts.map(function (p) { return typeof p === 'string' ? p : String(p); }).join('');
+            var blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+            currentFile = blob;
+            downloadFamilyJson(json, handle.name);
+            return Promise.resolve();
+          }
+        });
+      }
+    };
+    return handle;
+  }
+
+  /** Стандартный выбор файла через <input type="file">. @returns {Promise<?Object>} */
+  function pickFamilyFileViaInput() {
+    return new Promise(function (resolve) {
+      var input = document.createElement('input');
+      input.type = 'file';
+      input.accept = '.json,application/json';
+      input.style.display = 'none';
+      document.body.appendChild(input);
+
+      var settled = false;
+      function cleanup() {
+        try { if (input.parentNode) { input.parentNode.removeChild(input); } } catch (err) { /* ок */ }
+      }
+      function finish(file) {
+        if (settled) { return; }
+        settled = true;
+        cleanup();
+        if (!file) { resolve(null); return; }
+        familyFileHandle = createInputFamilyHandle(file);
+        resolve(familyFileHandle);
+      }
+
+      input.addEventListener('change', function () {
+        finish(input.files && input.files[0] ? input.files[0] : null);
+      });
+      window.addEventListener('focus', function onFocus() {
+        window.removeEventListener('focus', onFocus);
+        setTimeout(function () {
+          if (!settled && (!input.files || !input.files.length)) { finish(null); }
+        }, 400);
+      });
+      input.click();
+    });
   }
 
   /** @returns {Promise<?Object>} */
@@ -641,12 +732,8 @@
    */
   function transportInfo() {
     if (familyFileHandle) { return { channel: 'file', label: 'Общий файл выбран: ' + (familyFileHandle.name || '') }; }
-    if (fsaaSupported()) { return { channel: 'file', label: 'Нужно один раз выбрать общий файл в облачной папке' }; }
     if (httpChannelAvailable()) { return { channel: 'http', label: 'Локальный режим разработки' }; }
-    if (inCrossOriginFrame()) {
-      return { channel: 'none', label: 'В приложении ВКонтакте общий файл недоступен — откройте приложение в браузере' };
-    }
-    return { channel: 'none', label: 'Браузер не даёт общий файл — синхронизация недоступна' };
+    return { channel: 'file', label: 'Нужно один раз выбрать общий файл в облачной папке' };
   }
 
   /** @returns {boolean} выбран ли общий файл */

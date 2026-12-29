@@ -476,7 +476,7 @@
       return Promise.resolve({ ok: false, message: 'База данных не готова' });
     }
 
-    var name = String(data.name || '').trim();
+    var name = String(data.name || '').replace(/\s+/g, ' ').trim();
     if (!name) {
       return Promise.resolve({ ok: false, message: 'Введите название категории' });
     }
@@ -485,7 +485,8 @@
     }
 
     var exists = cachedCategories.some(function (c) {
-      return c.name.toLowerCase() === name.toLowerCase();
+      var existing = String(c.name || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      return existing === name.toLowerCase();
     });
     if (exists) {
       return Promise.resolve({ ok: false, message: 'Категория с таким названием уже существует' });

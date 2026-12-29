@@ -155,9 +155,17 @@
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, 60);
+    var finalTitle = cleanTitle || 'Новый объект';
+    // Уникальность названия без учёта регистра и лишних пробелов (баг 7731911)
+    var key = finalTitle.toLowerCase();
+    var duplicate = list.some(function (item) {
+      return String(item.title || '').replace(/\s+/g, ' ').trim().toLowerCase() === key;
+    });
+    if (duplicate) { return false; }
+
     var newObj = {
-      id: 'prop_' + Date.now(),
-      title: cleanTitle || 'Новый объект',
+      id: 'prop_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+      title: finalTitle,
       icon: String(icon || '🏡').slice(0, 8),
       isPrimary: false
     };
@@ -360,12 +368,13 @@
         '<button type="button" class="chip" data-picon="🏢">🏢 Квартира</button>' +
         '<button type="button" class="chip" data-picon="🚗">🚗 Гараж</button>' +
         '<button type="button" class="chip" data-picon="🏬">🏬 Офис</button>' +
-        '<button type="button" class="chip" data-picon="👵">👵 Родители</button>' +
+        '<button type="button" class="chip" data-picon="🏠">🏠 Дом</button>' +
         '<button type="button" class="chip" data-picon="🔑">🔑 Аренда</button>' +
       '</div>' +
       '<div class="form-group" style="margin-bottom:var(--space-4);">' +
         '<label class="form-label" for="prop-new-name">Название</label>' +
         '<input type="text" class="form-input" id="prop-new-name" placeholder="Например: Любимая дача" maxlength="32">' +
+        '<div class="form-error" id="prop-name-error" role="alert"></div>' +
       '</div>' +
       '<div style="display:flex;gap:var(--space-2);">' +
         '<button type="button" class="btn btn--primary flex-1" id="prop-submit-btn">Добавить</button>' +
@@ -402,13 +411,30 @@
       });
     });
 
+    var nameInput = card.querySelector('#prop-new-name');
+    var nameError = card.querySelector('#prop-name-error');
+    if (nameInput) {
+      nameInput.addEventListener('input', function () {
+        if (nameError) { nameError.textContent = ''; }
+      });
+    }
+
     card.querySelector('#prop-submit-btn').addEventListener('click', function () {
-      var nameInput = card.querySelector('#prop-new-name');
-      var title = nameInput ? nameInput.value.trim() : '';
-      if (!title) {
-        title = 'Новый объект';
+      var title = nameInput ? nameInput.value.replace(/\s+/g, ' ').trim() : '';
+      if (!title) { title = 'Новый объект'; }
+      var key = title.toLowerCase();
+      var duplicate = getList().some(function (item) {
+        return String(item.title || '').replace(/\s+/g, ' ').trim().toLowerCase() === key;
+      });
+      if (duplicate) {
+        if (nameError) { nameError.textContent = 'Объект с таким названием уже существует'; }
+        if (nameInput) { nameInput.focus(); }
+        return;
       }
-      addProperty(title, selectedIcon);
+      if (!addProperty(title, selectedIcon)) {
+        if (nameError) { nameError.textContent = 'Не удалось добавить объект'; }
+        return;
+      }
       close();
     });
 

@@ -390,6 +390,9 @@
    * @param {Object} s — посчитанные сводки
    */
   function paintHomeSummary(s) {
+    // «Ближайшие дела» рисуем независимо от наличия сводки: при скрытой
+    // «Сводке за месяц» блок раньше пропадал вместе с ней (баг 7731976).
+    paintHomeTodayTasks();
     var box = document.querySelector('.home-summary-grid');
     if (!box) { return; }
 
@@ -495,8 +498,8 @@
       },
       {
         key: 'meters', cls: 'home-summary--meters',
-        label: 'Показаний передать', value: s.needReading, unit: 'шт.',
-        hint: s.needReading > 0 ? s.metersTotal + ' счётчиков всего' : 'За этот месяц передано'
+        label: 'Передано показаний', value: s.needReading, unit: 'шт.',
+        hint: 'За этот месяц'
       }
     ];
 
@@ -512,8 +515,6 @@
         '</button>';
     }
     box.innerHTML = html;
-
-    paintHomeTodayTasks();
   }
 
   /**
@@ -1381,6 +1382,7 @@
 
     overlay.appendChild(card);
     document.body.appendChild(overlay);
+    document.body.classList.add('modal-open');
     requestAnimationFrame(function () {
       overlay.classList.add('is-open');
     });
@@ -1403,6 +1405,9 @@
       setTimeout(function () {
         if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
         if (typeof onAccepted === 'function') onAccepted();
+        if (!document.querySelector('.onboarding-overlay, .modal-overlay')) {
+          document.body.classList.remove('modal-open');
+        }
       }, 200);
     });
   }
@@ -1412,101 +1417,133 @@
    * @param {boolean} [force] — открыть принудительно (из настроек или по кнопке)
    */
   function showOnboardingTour(force) {
+    var localDone = false;
     try {
-      if (!force && localStorage.getItem('myorder_onboarding_done') === '1') {
-        return;
-      }
+      localDone = localStorage.getItem('myorder_onboarding_done') === '1';
     } catch (e) {}
+    if (!force && localDone) { return; }
 
-    if (document.querySelector('.onboarding-overlay') || document.querySelector('.modal-overlay')) {
+    // После очистки кеша / на новом устройстве факт прохождения тура
+    // подтягиваем из VK Storage (баг 7731832).
+    if (!force && window.VK && window.VK.isVK && window.VK.isVK() &&
+        typeof window.VK.storageGet === 'function') {
+      window.VK.storageGet('myorder_onboarding_done').then(function (value) {
+        if (value === '1') {
+          try { localStorage.setItem('myorder_onboarding_done', '1'); } catch (e) {}
+          return;
+        }
+        paintOnboarding();
+      }).catch(paintOnboarding);
       return;
     }
+    paintOnboarding();
 
-    var steps = [
-      {
-        icon: '💳',
-        title: 'Платежи и подписки',
-        desc: 'Записывайте квитанции ЖКУ и регулярные списания, чтобы заранее видеть сроки и суммы оплат.'
-      },
-      {
-        icon: '💧',
-        title: 'Счётчики и документы',
-        desc: 'Фиксируйте показания воды, света и газа по месяцам и следите за сроками паспортов, полисов и гарантий.'
-      },
-      {
-        icon: '✅',
-        title: 'Дела, статистика и офлайн',
-        desc: 'Ведите список домашних дел, смотрите графики расходов и пользуйтесь приложением даже без интернета.'
+    function paintOnboarding() {
+      if (document.querySelector('.onboarding-overlay') || document.querySelector('.modal-overlay')) {
+        return;
       }
-    ];
 
-    var idx = 0;
-    var overlay = document.createElement('div');
-    overlay.className = 'onboarding-overlay';
-    overlay.setAttribute('role', 'dialog');
-    overlay.setAttribute('aria-modal', 'true');
-    overlay.setAttribute('aria-label', 'Знакомство с приложением');
+      var steps = [
+        {
+          icon: '💳',
+          title: 'Платежи и подписки',
+          desc: 'Записывайте квитанции ЖКУ и регулярные списания, чтобы заранее видеть сроки и суммы оплат.'
+        },
+        {
+          icon: '💧',
+          title: 'Счётчики и документы',
+          desc: 'Фиксируйте показания воды, света и газа по месяцам и следите за сроками паспортов, полисов и гарантий.'
+        },
+        {
+          icon: '✅',
+          title: 'Дела, статистика и офлайн',
+          desc: 'Ведите список домашних дел, смотрите графики расходов и пользуйтесь приложением даже без интернета.'
+        }
+      ];
 
-    var card = document.createElement('div');
-    card.className = 'onboarding-card';
-    overlay.appendChild(card);
+      var idx = 0;
+      var overlay = document.createElement('div');
+      overlay.className = 'onboarding-overlay';
+      overlay.setAttribute('role', 'dialog');
+      overlay.setAttribute('aria-modal', 'true');
+      overlay.setAttribute('aria-label', 'Знакомство с приложением');
 
-    function finishTour() {
-      try { localStorage.setItem('myorder_onboarding_done', '1'); } catch (e) {}
-      overlay.classList.remove('is-open');
-      setTimeout(function () {
-        if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
-      }, 200);
-    }
+      var card = document.createElement('div');
+      card.className = 'onboarding-card';
+      overlay.appendChild(card);
 
-    function paintStep() {
-      var st = steps[idx];
-      var isLast = idx === steps.length - 1;
-      var dotsHtml = steps.map(function (_, i) {
-        return '<span class="onboarding-dot' + (i === idx ? ' is-active' : '') + '"></span>';
-      }).join('');
+      function finishTour() {
+        try { localStorage.setItem('myorder_onboarding_done', '1'); } catch (e) {}
+        if (window.VK && typeof window.VK.storageSet === 'function') {
+          window.VK.storageSet('myorder_onboarding_done', '1');
+        }
+        overlay.classList.remove('is-open');
+        setTimeout(function () {
+          if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+          if (!document.querySelector('.onboarding-overlay, .modal-overlay')) {
+            document.body.classList.remove('modal-open');
+          }
+        }, 200);
+      }
 
-      card.innerHTML = '' +
-        '<div class="onboarding-card__step">Шаг ' + (idx + 1) + ' из ' + steps.length + '</div>' +
-        '<div class="onboarding-card__icon" aria-hidden="true">' + st.icon + '</div>' +
-        '<h3 class="onboarding-card__title">' + st.title + '</h3>' +
-        '<p class="onboarding-card__desc">' + st.desc + '</p>' +
-        '<div class="onboarding-dots" aria-hidden="true">' + dotsHtml + '</div>' +
-        '<div class="onboarding-actions">' +
-          '<button type="button" class="btn btn--secondary" data-tour-action="skip">Пропустить</button>' +
-          '<button type="button" class="btn btn--primary" data-tour-action="next">' +
-            (isLast ? 'Начать работу' : 'Далее →') +
-          '</button>' +
-        '</div>';
-    }
+      function paintStep() {
+        var st = steps[idx];
+        var isLast = idx === steps.length - 1;
+        var dotsHtml = steps.map(function (_, i) {
+          return '<span class="onboarding-dot' + (i === idx ? ' is-active' : '') + '"></span>';
+        }).join('');
 
-    card.addEventListener('click', function (e) {
-      var btn = e.target && e.target.closest('[data-tour-action]');
-      if (!btn) return;
-      var act = btn.getAttribute('data-tour-action');
-      if (act === 'skip') {
-        finishTour();
-      } else if (act === 'next') {
-        if (idx < steps.length - 1) {
-          idx++;
-          paintStep();
-        } else {
+        card.innerHTML = '' +
+          '<div class="onboarding-card__step">Шаг ' + (idx + 1) + ' из ' + steps.length + '</div>' +
+          '<div class="onboarding-card__icon" aria-hidden="true">' + st.icon + '</div>' +
+          '<h3 class="onboarding-card__title">' + st.title + '</h3>' +
+          '<p class="onboarding-card__desc">' + st.desc + '</p>' +
+          '<div class="onboarding-dots" aria-hidden="true">' + dotsHtml + '</div>' +
+          '<div class="onboarding-actions">' +
+            (idx > 0
+              ? '<button type="button" class="btn btn--secondary" data-tour-action="back">← Назад</button>'
+              : '') +
+            '<button type="button" class="btn btn--secondary" data-tour-action="skip">Пропустить</button>' +
+            '<button type="button" class="btn btn--primary" data-tour-action="next">' +
+              (isLast ? 'Начать работу' : 'Далее →') +
+            '</button>' +
+          '</div>';
+      }
+
+      card.addEventListener('click', function (e) {
+        var btn = e.target && e.target.closest('[data-tour-action]');
+        if (!btn) return;
+        var act = btn.getAttribute('data-tour-action');
+        if (act === 'skip') {
+          finishTour();
+        } else if (act === 'back') {
+          if (idx > 0) {
+            idx--;
+            paintStep();
+          }
+        } else if (act === 'next') {
+          if (idx < steps.length - 1) {
+            idx++;
+            paintStep();
+          } else {
+            finishTour();
+          }
+        }
+      });
+
+      overlay.addEventListener('click', function (e) {
+        if (e.target === overlay) {
           finishTour();
         }
-      }
-    });
+      });
 
-    overlay.addEventListener('click', function (e) {
-      if (e.target === overlay) {
-        finishTour();
-      }
-    });
-
-    paintStep();
-    document.body.appendChild(overlay);
-    requestAnimationFrame(function () {
-      overlay.classList.add('is-open');
-    });
+      paintStep();
+      document.body.appendChild(overlay);
+      document.body.classList.add('modal-open');
+      requestAnimationFrame(function () {
+        overlay.classList.add('is-open');
+      });
+    }
   }
 
   /* ================================================================

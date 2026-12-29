@@ -496,8 +496,64 @@
     });
   }
 
+  /** Ключи localStorage с пользовательскими данными (не настройками входа). */
+  var USER_LS_KEYS = [
+    'myorder_savings_goal', 'myorder_warranties', 'myorder_tariffs',
+    'myorder_properties_list', 'myorder_active_property_id',
+    'myorder_family_last_push', 'myorder_family_last_pull',
+    'myorder_calendar_exported', 'myorder_calendar_changed_at',
+    'myorder_default_bank_requisites', 'myorder_payment_bank_requisites',
+    'myorder_stats_period', 'myorder_pdf_period', 'myorder_streak_months',
+    'myorder_cloud_dirty', 'myorder_cloud_last_backup',
+    'myorder_cloud_proxy', 'myorder_cloud_reminder',
+    'myorder_settings_tab'
+  ];
+
+  /**
+   * Стирает пользовательские данные целиком: таблицы бэкапа, свои категории,
+   * семьи, копилку/тарифы/гарантии, объекты и локальные маркеры синхронизации
+   * (баг 7731905 — раньше копилка и семья оставались на месте). Служебные
+   * настройки (тема, PIN, согласие) и settings-запись e2e_probe не трогаем.
+   * @returns {Promise<void>}
+   */
   function clearAllData() {
-    return clearBackupStores();
+    return clearBackupStores().then(function () {
+      if (!window.DB) { return; }
+      var extra = ['custom_categories', 'families'];
+      return Promise.all(extra.map(function (store) {
+        return window.DB.clear(store, true).catch(function () {});
+      }));
+    }).then(function () {
+      try {
+        for (var i = 0; i < USER_LS_KEYS.length; i++) {
+          localStorage.removeItem(USER_LS_KEYS[i]);
+        }
+        // Копии/куски облачного бэкапа в VK Storage-прокси
+        var toDrop = [];
+        for (var k = 0; k < localStorage.length; k++) {
+          var name = localStorage.key(k);
+          if (name && name.indexOf('myorder_bk_') === 0) { toDrop.push(name); }
+        }
+        for (var j = 0; j < toDrop.length; j++) { localStorage.removeItem(toDrop[j]); }
+      } catch (e) {}
+
+      var tasks = [];
+      if (window.DB) {
+        ['tariffs_v1', 'warranties_v1', 'savings_goal_v1', 'activeFamilyId'].forEach(function (key) {
+          tasks.push(window.DB.delete('settings', key).catch(function () {}));
+        });
+      }
+      return Promise.all(tasks);
+    }).then(function () {
+      var cleanup = [];
+      if (window.Family && typeof window.Family.activeFamily === 'function') {
+        cleanup.push(window.Family.activeFamily(true).catch(function () {}));
+      }
+      if (window.Personalization && typeof window.Personalization.importPersonalization === 'function') {
+        cleanup.push(window.Personalization.importPersonalization({ customCategories: [] }).catch(function () {}));
+      }
+      return Promise.all(cleanup);
+    });
   }
 
   /* ================================================================
@@ -743,9 +799,9 @@
               '</button>' +
             '</div>') +
         (window.Security && window.Security.recoveryHint()
-          ? '<p class="backup-section__hint">Восстановление: VK ID ••••' +
+          ? '<p class="backup-section__hint backup-pin__recovery">Восстановление: VK ID ••••' +
               esc(String(window.Security.recoveryHint()).slice(-4)) + '</p>'
-          : '<p class="backup-section__hint">Привяжите приложение к аккаунту ВКонтакте,' +
+          : '<p class="backup-section__hint backup-pin__recovery">Привяжите приложение к аккаунту ВКонтакте,' +
               ' чтобы PIN можно было восстановить.</p>') +
         '<div class="backup-status" data-backup-status="pin"></div>' +
       '</div>';
@@ -773,7 +829,7 @@
                   '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>' +
                 '</svg>' +
               '</span>' +
-              '<input class="premium-input input" type="text" maxlength="60" placeholder="Название семьи (например: Семья Ивановых)" ' +
+              '<input class="premium-input input" type="text" maxlength="60" placeholder="Название семьи" ' +
                 'data-family-input="name" aria-label="Название семьи">' +
             '</div>' +
             '<button type="button" class="btn btn--primary w-full" data-family-action="create">' +
@@ -829,6 +885,7 @@
             'Покинуть семью' +
           '</button>' +
         '</div>' +
+        '<div class="family-invite-box" data-family-invite hidden></div>' +
         '<div class="backup-status" data-backup-status="family"></div>' +
       '</div>';
   }
@@ -1023,8 +1080,8 @@
           '<span class="pro-badge">PRO</span></h3>' +
         '<p class="backup-section__desc">' +
           'Гарантированные напоминания даёт системный календарь: выгрузите ' +
-          'сроки в файл и добавьте его в Google, Apple или Outlook. Пуши ' +
-          'приложения сработают, пока браузер открыт.' +
+          'события в календарь и добавьте файл в Google, Apple или Outlook. ' +
+          'Пуши приложения работают, когда браузер открыт.' +
         '</p>' +
 
         '<label class="switch" for="backup-notif-enabled">' +
@@ -1065,7 +1122,7 @@
             '</select>' +
           '</div>' +
           '<div class="backup-report__row">' +
-            '<label class="backup-report__label" for="backup-notif-horizon">Горизонт .ics</label>' +
+            '<label class="backup-report__label" for="backup-notif-horizon">События .ics</label>' +
             '<select class="input" id="backup-notif-horizon" data-backup-notif="calendarHorizon">' +
               Object.keys(horizonLabels).map(function (h) {
                 return '<option value="' + h + '"' + (prefs.calendarHorizon === h ? ' selected' : '') +
@@ -1077,7 +1134,7 @@
 
         '<div class="backup-cloud__buttons">' +
           '<button type="button" class="btn btn--primary" data-backup-action="ics-export">' +
-            '<span class="backup-label">Экспорт в календарь (.ics)</span>' +
+            '<span class="backup-label">Экспорт событий в .ics</span>' +
             '<span class="backup-spinner" aria-hidden="true" style="display:none;"></span>' +
           '</button>' +
           '<button type="button" class="btn btn--secondary" data-backup-action="notif-check">' +
@@ -1109,7 +1166,7 @@
       return 'Браузер запретил уведомления. Приложение работает: сроки покажет баннер внутри него.';
     }
     if (state === 'unsupported') {
-      return 'Этот браузер не умеет системные уведомления — подойдёт экспорт в календарь.';
+      return 'В этом браузере не работают системные уведомления — подойдёт экспорт событий в календарь.';
     }
     return 'Разрешение запросим при включении тумблера.';
   }
@@ -1181,7 +1238,7 @@
             '<div class="font-size-segments" style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;">' +
               '<button type="button" class="font-size-btn' + (mode === 'light' ? ' font-size-btn--active' : '') + '" data-theme-mode="light">☀️ Светлая</button>' +
               '<button type="button" class="font-size-btn' + (mode === 'dark' ? ' font-size-btn--active' : '') + '" data-theme-mode="dark">🌙 Тёмная</button>' +
-              '<button type="button" class="font-size-btn' + (mode === 'auto' ? ' font-size-btn--active' : '') + '" data-theme-mode="auto">🔄 Как в VK</button>' +
+              '<button type="button" class="font-size-btn' + (mode === 'auto' ? ' font-size-btn--active' : '') + '" data-theme-mode="auto">🔄 Системная тема VK</button>' +
             '</div>' +
           '</div>';
         })() +
@@ -1261,7 +1318,7 @@
               '</span>' +
               '<span style="font-size:11px;color:var(--color-text-secondary);">' + typeLabel + '</span>' +
             '</div>' +
-            '<button type="button" class="icon-btn" data-cat-delete="' + c.id + '" aria-label="Удалить категорию">' +
+            '<button type="button" class="icon-btn" data-cat-delete="' + c.id + '" data-cat-name="' + esc(c.name) + '" aria-label="Удалить категорию">' +
               '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">' +
                 '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>' +
               '</svg>' +
@@ -1331,7 +1388,11 @@
         var mode = btn.getAttribute('data-theme-mode');
         if (window.VK && window.VK.setThemeMode) {
           window.VK.setThemeMode(mode);
-          render();
+          // Не перерисовываем весь раздел: иначе на мгновение пустеет вкладка
+          // (баг 7731949). Достаточно переключить активную кнопку.
+          Array.prototype.forEach.call(themeBtns, function (b) {
+            b.classList.toggle('font-size-btn--active', b === btn);
+          });
         }
       });
     });
@@ -1444,7 +1505,7 @@
         var errEl = el.querySelector('#cat-form-error');
         if (errEl) errEl.textContent = '';
 
-        var name = nameInput ? nameInput.value.trim() : '';
+        var name = nameInput ? nameInput.value.replace(/\s+/g, ' ').trim() : '';
         var type = typeSelect ? typeSelect.value : 'both';
 
         p.addCategory({
@@ -1466,9 +1527,25 @@
     Array.prototype.forEach.call(delBtns, function (btn) {
       btn.addEventListener('click', function () {
         var id = Number(btn.getAttribute('data-cat-delete'));
-        p.removeCategory(id).then(function (res) {
-          if (res && res.ok) { render(); }
-        });
+        var catName = btn.getAttribute('data-cat-name') || 'эту категорию';
+        openModal('<h2 class="modal-content__title">Удалить категорию?</h2>' +
+          '<p class="modal-content__text">Категория «' + esc(catName) + '» будет удалена без возможности восстановления.</p>' +
+          '<div class="flex gap-3 mt-4">' +
+            '<button type="button" class="btn btn--secondary" style="flex:1" data-backup-confirm="cancel">Отмена</button>' +
+            '<button type="button" class="btn btn--danger" style="flex:1" data-backup-confirm="run">Удалить</button>' +
+          '</div>', function (card, close) {
+            card.querySelector('[data-backup-confirm="cancel"]').addEventListener('click', close);
+            card.querySelector('[data-backup-confirm="run"]').addEventListener('click', function () {
+              var runBtn = this;
+              runBtn.disabled = true;
+              p.removeCategory(id).then(function (res) {
+                close();
+                if (res && res.ok) { render(); }
+              }).catch(function () {
+                runBtn.disabled = false;
+              });
+            });
+          });
       });
     });
   }
@@ -1485,6 +1562,7 @@
     if (!node) return;
     node.textContent = msg;
     node.className = 'backup-status';
+    node.style.overflowWrap = 'anywhere';
     if (level) node.classList.add('backup-status--' + level);
   }
 
@@ -2217,20 +2295,13 @@
           return;
         }
 
-        // В VK Storage копии нет — предлагаем выбрать файл вручную.
-        // loadFromCloudFile внутри использует <input type="file"> в iframe VK,
-        // где showOpenFilePicker запрещён браузером (отчёт 7732041).
-        return window.CloudSync.loadFromCloudFile().then(function (fRes) {
-          if (fRes.cancelled) {
-            showStatus(el, 'cloud', 'Выбор файла отменён.', 'info');
-            return;
-          }
-          if (!fRes.dump) {
-            showStatus(el, 'cloud', fRes.message, 'error');
-            return;
-          }
-          applyDump(fRes.dump, fRes.fileName);
-        });
+        // В VK Storage копии нет — не открываем сразу локальный выбор файла
+        // (баг 7731937: «Загрузить из облака» выглядело как выбор из памяти
+        // телефона). Честно сообщаем, что облако пустое, и подсказываем,
+        // где сохранить или вручную загрузить файл.
+        showStatus(el, 'cloud',
+          (res && res.message ? res.message + ' ' : 'Копии в облаке ВКонтакте пока нет. ') +
+          'Сохраните данные в облако или загрузите файл в разделе «Импорт».', 'info');
       })
       .catch(function (err) {
         showStatus(el, 'cloud', 'Ошибка: ' + err.message, 'error');
@@ -2465,15 +2536,22 @@
     window.Family.activeFamily().then(function (fam) {
       if (!fam) { return; }
       var link = window.Family.inviteLink(fam);
+      // Ссылка живёт в отдельном блоке с переносом строк: длинный URL
+      // больше не вылезает за границы карточки (баг 7731929).
+      var linkBox = el.querySelector('[data-family-invite]');
+      if (linkBox) {
+        linkBox.textContent = link;
+        linkBox.hidden = false;
+      }
       if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
         navigator.clipboard.writeText(link).then(function () {
-          showStatus(el, 'family', 'Ссылка скопирована: ' + link, 'ok');
+          showStatus(el, 'family', 'Ссылка скопирована', 'ok');
           if (window.VK && window.VK.notify) { window.VK.notify('Ссылка-приглашение скопирована', 'success'); }
         }).catch(function () {
-          showStatus(el, 'family', 'Ссылка для приглашения: ' + link, 'info');
+          showStatus(el, 'family', 'Ссылка для приглашения показана ниже', 'info');
         });
       } else {
-        showStatus(el, 'family', 'Ссылка для приглашения: ' + link, 'info');
+        showStatus(el, 'family', 'Ссылка для приглашения показана ниже', 'info');
       }
     });
   }
@@ -2500,9 +2578,10 @@
     if (!window.Family) return;
 
     window.Family.obtainFamilyFile(true).then(function (handle) {
-      render();
       if (handle) {
-        showStatus(el, 'family', 'Общий файл выбран: ' + (handle.name || ''), 'ok');
+        refreshWithStatus('family', 'Общий файл выбран: ' + (handle.name || ''), 'ok');
+      } else {
+        showStatus(el, 'family', 'Выбор файла отменён.', 'info');
       }
     }).catch(function (err) {
       showStatus(el, 'family', 'Не удалось выбрать файл: ' + (err && err.message || err), 'error');
@@ -2626,7 +2705,7 @@
     if (counts.payment) { parts.push(counts.payment + ' ' + plural(counts.payment, 'платёж', 'платежа', 'платежей')); }
     if (counts.task) { parts.push(counts.task + ' ' + plural(counts.task, 'дело', 'дела', 'дел')); }
     if (counts.document) { parts.push(counts.document + ' ' + plural(counts.document, 'документ', 'документа', 'документов')); }
-    return parts.length ? 'Событий: ' + parts.join(', ') + '.' : 'В горизонте событий пока нет — файл пустой.';
+    return parts.length ? 'Событий: ' + parts.join(', ') + '.' : 'Событий для календаря пока нет — файл пустой.';
   }
 
   /**

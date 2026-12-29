@@ -85,7 +85,7 @@
       subtitle: 'Защита квартиры от протечек, оплата счетов и проверка документов',
       category: 'Дом',
       tasks: [
-        { title: 'Перекрыть вводные краны холодной и горячей воды', priority: 'high', daysOffset: 0 },
+        { title: 'Перекрыть краны с холодной и горячей водой', priority: 'high', daysOffset: 0 },
         { title: 'Отключить бойлер, утюг и бытовые приборы из розеток', priority: 'high', daysOffset: 0 },
         { title: 'Оплатить интернет, связь и ЖКХ авансом перед поездкой', priority: 'medium', daysOffset: 1 },
         { title: 'Проверить паспорта, полисы, билеты и зарядные устройства', priority: 'high', daysOffset: 1 }
@@ -139,13 +139,43 @@
     }
   }
 
+  var MAX_RUB_AMOUNT = 1000000000; // 1 млрд ₽ — разумный верхний предел сумм
+  var rubFormatter = null;
+
+  /**
+   * Форматирует рубли без научной нотации даже для очень больших чисел
+   * (баг 7731899: toFixed на 1e67 возвращал «1.111e+67»).
+   * @param {number} rub
+   * @returns {string}
+   */
   function formatRub(rub) {
-    var num = Number(rub) || 0;
+    var num = Number(rub);
+    if (!isFinite(num)) { num = 0; }
+    if (window.Intl && Intl.NumberFormat) {
+      if (!rubFormatter) {
+        rubFormatter = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
+      }
+      return rubFormatter.format(num) + '\u00A0\u20BD';
+    }
     var hasDecimals = Math.round(num * 100) % 100 !== 0;
     var fixed = hasDecimals ? num.toFixed(2) : String(Math.round(num));
     var parts = fixed.split('.');
     parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, '\u00A0');
     return (parts.length > 1 ? parts[0] + ',' + parts[1] : parts[0]) + '\u00A0\u20BD';
+  }
+
+  /**
+   * Строгий разбор денежной суммы: только цифры, один разделитель и не более
+   * двух знаков после него. Возвращает null при ошибке формата.
+   * @param {*} raw
+   * @returns {number|null}
+   */
+  function parseMoneyInput(raw) {
+    var str = String(raw == null ? '' : raw).replace(/[\s\u00A0\u202F]/g, '').replace(',', '.');
+    if (!/^\d+(?:\.\d{1,2})?$/.test(str)) { return null; }
+    var num = Number(str);
+    if (!isFinite(num) || num < 0) { return null; }
+    return Math.round(num * 100) / 100;
   }
 
   function formatKopecks(kop) {
@@ -645,12 +675,39 @@
     if (!title) {
       return Promise.resolve({ ok: false, message: 'Укажите название покупки или техники' });
     }
+    if (title.length > 100) {
+      return Promise.resolve({ ok: false, message: 'Название не длиннее 100 символов' });
+    }
 
     var purchaseDate = item.purchaseDate || isoOffsetDays(0);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(purchaseDate)) {
+      return Promise.resolve({ ok: false, message: 'Введите дату покупки в формате ДД.ММ.ГГГГ' });
+    }
+    var pdParts = purchaseDate.split('-').map(Number);
+    var pdCheck = new Date(pdParts[0], pdParts[1] - 1, pdParts[2]);
+    if (pdCheck.getFullYear() !== pdParts[0] || pdCheck.getMonth() !== pdParts[1] - 1 || pdCheck.getDate() !== pdParts[2]) {
+      return Promise.resolve({ ok: false, message: 'Введите дату покупки в формате ДД.ММ.ГГГГ' });
+    }
+    if (purchaseDate > isoOffsetDays(0)) {
+      return Promise.resolve({ ok: false, message: 'Дата покупки не может быть в будущем' });
+    }
+
+    var rawPrice = item.priceRub;
+    var priceRub = 0;
+    if (rawPrice !== undefined && rawPrice !== null && String(rawPrice).trim() !== '') {
+      var parsedPrice = parseMoneyInput(rawPrice);
+      if (parsedPrice === null) {
+        return Promise.resolve({ ok: false, message: 'Стоимость должна быть числом, например 34990 или 34990,50' });
+      }
+      if (parsedPrice > MAX_RUB_AMOUNT) {
+        return Promise.resolve({ ok: false, message: 'Слишком большая стоимость — не более 1 000 000 000 ₽' });
+      }
+      priceRub = parsedPrice;
+    }
     var warrantyMonths = Math.max(1, Math.min(240, Number(item.warrantyMonths) || 12));
     var expiryDate = calcWarrantyExpiryIso(purchaseDate, warrantyMonths);
-    var priceRub = Math.max(0, parseFloat(String(item.priceRub || 0).replace(',', '.')) || 0);
     var storageLocation = item.storageLocation ? String(item.storageLocation).trim() : 'Папка с документами';
+    if (storageLocation.length > 120) { storageLocation = storageLocation.slice(0, 120); }
 
     var record = {
       id: Date.now() + Math.floor(Math.random() * 1000),
@@ -682,6 +739,44 @@
     });
   }
 
+  /**
+   * Удаление чека/гарантии с подтверждением (баг 7731925).
+   * @param {number} id
+   * @param {function(): void} [onRemoved]
+   */
+  function confirmRemoveWarranty(id, onRemoved) {
+    var list = getWarranties();
+    var item = null;
+    for (var i = 0; i < list.length; i++) {
+      if (Number(list[i].id) === Number(id)) { item = list[i]; break; }
+    }
+    var label = item && item.title ? '«' + esc(item.title) + '»' : 'эта запись';
+    var html = '' +
+      '<h2 class="modal-content__title">Удалить чек / гарантию?</h2>' +
+      '<p class="modal-content__text">' + label + ' будет удалена со склада без возможности восстановления.</p>' +
+      '<div class="form-error" id="w-delete-err" role="alert"></div>' +
+      '<div class="flex gap-3 mt-4">' +
+        '<button type="button" class="btn btn--secondary" style="flex:1;" data-w-del-cancel>Отмена</button>' +
+        '<button type="button" class="btn btn--danger" style="flex:1;" data-w-del-confirm>Удалить</button>' +
+      '</div>';
+    openModal(html, function (card, close) {
+      card.querySelector('[data-w-del-cancel]').addEventListener('click', close);
+      card.querySelector('[data-w-del-confirm]').addEventListener('click', function () {
+        var btn = this;
+        btn.disabled = true;
+        removeWarranty(id).then(function (res) {
+          if (!res || !res.ok) {
+            btn.disabled = false;
+            card.querySelector('#w-delete-err').textContent = (res && res.message) || 'Не удалось удалить запись';
+            return;
+          }
+          close();
+          if (typeof onRemoved === 'function') { onRemoved(); }
+        });
+      });
+    });
+  }
+
   function renderWarrantiesSectionHtml() {
     if (!isPro()) { return ''; }
 
@@ -691,10 +786,16 @@
 
     var cardsHtml = list.map(function (w) {
       var days = getWarrantyDaysLeft(w.expiryDate);
+      var daysToPurchase = getWarrantyDaysLeft(w.purchaseDate);
       var statusCls = 'status-badge--active status-badge--ok';
-      var statusText = 'На гарантии · ещё ' + days + ' дн.';
+      var statusText = 'На гарантии · ещё ' + Math.max(0, days) + ' дн.';
 
-      if (days < 0) {
+      if (daysToPurchase > 0) {
+        // Баг 7731972: покупка с будущей датой ещё не наступила — гарантия
+        // не считается действующей и не входит в число активных.
+        statusCls = 'status-badge--expiring status-badge--warn';
+        statusText = 'Покупка запланирована';
+      } else if (days < 0) {
         statusCls = 'status-badge--expired status-badge--danger';
         statusText = 'Гарантия истекла';
       } else if (days <= 30) {
@@ -759,17 +860,19 @@
         '<div class="form-group">' +
           '<label class="form-label" for="w-title">Техника / Покупка</label>' +
           '<input class="form-input" id="w-title" name="title" type="text" maxlength="100" ' +
-            'placeholder="Робот-пылесос Xiaomi / Стиральная машина" required>' +
+            'placeholder="Например: пылесос" required>' +
           '<div class="form-error" id="w-err"></div>' +
         '</div>' +
         '<div class="form-group">' +
           '<label class="form-label" for="w-price">Стоимость покупки (\u20BD)</label>' +
-          '<input class="form-input" id="w-price" name="priceRub" type="text" inputmode="decimal" placeholder="34990">' +
+          '<input class="form-input" id="w-price" name="priceRub" type="text" inputmode="decimal" maxlength="15" placeholder="34990">' +
+          '<div class="form-error" id="w-price-err"></div>' +
         '</div>' +
         '<div class="flex gap-3">' +
           '<div class="form-group" style="flex:1;">' +
             '<label class="form-label" for="w-date">Дата покупки</label>' +
-            '<input class="form-input" id="w-date" name="purchaseDate" type="date" value="' + isoOffsetDays(0) + '">' +
+            '<input class="form-input" id="w-date" name="purchaseDate" type="date" max="' + isoOffsetDays(0) + '" value="' + isoOffsetDays(0) + '">' +
+            '<div class="form-error" id="w-date-err"></div>' +
           '</div>' +
           '<div class="form-group" style="flex:1;">' +
             '<label class="form-label" for="w-months">Гарантия (мес.)</label>' +
@@ -785,8 +888,9 @@
         '<div class="form-group">' +
           '<label class="form-label" for="w-loc">📍 Где лежит чек / коробка?</label>' +
           '<input class="form-input" id="w-loc" name="storageLocation" type="text" maxlength="120" ' +
-            'placeholder="Шкаф в спальне, синяя папка с документами">' +
+            'placeholder="Например: шкаф на кухне">' +
         '</div>' +
+        '<div class="form-error" id="w-save-err" role="alert"></div>' +
         '<div class="flex gap-3 mt-4">' +
           '<button type="button" class="btn btn--secondary" style="flex:1;" data-warranty-cancel>Отмена</button>' +
           '<button type="submit" class="btn btn--primary" style="flex:1;">Сохранить</button>' +
@@ -795,23 +899,66 @@
 
     openModal(html, function (card, close) {
       card.querySelector('[data-warranty-cancel]').addEventListener('click', close);
+
+      // Баг 7732019: в поле стоимости не пропускаем буквы и посторонние символы.
+      var priceInput = card.querySelector('[name="priceRub"]');
+      priceInput.addEventListener('input', function () {
+        var cleaned = priceInput.value.replace(/[^\d.,\s]/g, '');
+        if (cleaned !== priceInput.value) { priceInput.value = cleaned; }
+        card.querySelector('#w-price-err').textContent = '';
+      });
+      ['title', 'purchaseDate'].forEach(function (n) {
+        card.querySelector('[name="' + n + '"]').addEventListener('input', function () {
+          card.querySelector('#' + (n === 'title' ? 'w-err' : 'w-date-err')).textContent = '';
+        });
+      });
+
       card.querySelector('#warranty-form').addEventListener('submit', function (e) {
         e.preventDefault();
         var title = card.querySelector('[name="title"]').value.trim();
+        var priceRaw = priceInput.value.trim();
+        var purchaseDate = card.querySelector('[name="purchaseDate"]').value;
+        var hasError = false;
+        card.querySelector('#w-err').textContent = '';
+        card.querySelector('#w-price-err').textContent = '';
+        card.querySelector('#w-date-err').textContent = '';
+        card.querySelector('#w-save-err').textContent = '';
+
         if (!title) {
           card.querySelector('#w-err').textContent = 'Укажите название вещи';
-          return;
+          hasError = true;
         }
+        if (priceRaw !== '') {
+          var parsedPrice = parseMoneyInput(priceRaw);
+          if (parsedPrice === null) {
+            card.querySelector('#w-price-err').textContent = 'Стоимость должна быть числом, например 34990';
+            hasError = true;
+          } else if (parsedPrice > MAX_RUB_AMOUNT) {
+            card.querySelector('#w-price-err').textContent = 'Слишком большая стоимость — не более 1 000 000 000 ₽';
+            hasError = true;
+          }
+        }
+        if (!purchaseDate) {
+          card.querySelector('#w-date-err').textContent = 'Укажите дату покупки';
+          hasError = true;
+        } else if (purchaseDate > isoOffsetDays(0)) {
+          card.querySelector('#w-date-err').textContent = 'Дата покупки не может быть в будущем';
+          hasError = true;
+        }
+        if (hasError) { return; }
+
         addWarranty({
           title: title,
-          priceRub: card.querySelector('[name="priceRub"]').value,
-          purchaseDate: card.querySelector('[name="purchaseDate"]').value,
+          priceRub: priceRaw,
+          purchaseDate: purchaseDate,
           warrantyMonths: card.querySelector('[name="warrantyMonths"]').value,
           storageLocation: card.querySelector('[name="storageLocation"]').value
         }).then(function (res) {
           if (res.ok) {
             close();
             if (typeof onSaved === 'function') { onSaved(res.item); }
+          } else {
+            card.querySelector('#w-save-err').textContent = res.message || 'Не удалось сохранить';
           }
         });
       });
@@ -964,14 +1111,29 @@
     }
     var current = getSavingsGoal();
     if (data && typeof data === 'object') {
-      if (data.title) { current.title = String(data.title).trim(); }
+      if (data.title !== undefined) {
+        var title = String(data.title || '').trim();
+        if (title) { current.title = title.slice(0, 80); }
+      }
       if (data.targetRub !== undefined) {
-        var t = parseFloat(String(data.targetRub).replace(',', '.'));
-        if (!isNaN(t) && t >= 100) { current.targetRub = Math.round(t * 100) / 100; }
+        var t = parseMoneyInput(data.targetRub);
+        if (t === null) {
+          return Promise.resolve({ ok: false, message: 'Введите целевую сумму цифрами, например 150000' });
+        }
+        if (t > MAX_RUB_AMOUNT) {
+          return Promise.resolve({ ok: false, message: 'Слишком большая сумма — не более 1 000 000 000 ₽' });
+        }
+        if (t >= 100) { current.targetRub = t; }
       }
       if (data.currentRub !== undefined) {
-        var c = parseFloat(String(data.currentRub).replace(',', '.'));
-        if (!isNaN(c) && c >= 0) { current.currentRub = Math.round(c * 100) / 100; }
+        var c = parseMoneyInput(data.currentRub);
+        if (c === null) {
+          return Promise.resolve({ ok: false, message: 'Введите накопленную сумму цифрами, например 50000' });
+        }
+        if (c > MAX_RUB_AMOUNT) {
+          return Promise.resolve({ ok: false, message: 'Слишком большая сумма — не более 1 000 000 000 ₽' });
+        }
+        current.currentRub = c;
       }
       if (data.targetDate !== undefined) {
         current.targetDate = String(data.targetDate || '');
@@ -991,13 +1153,22 @@
       toast('Семейная копилка доступна в подписке PRO', 'error');
       return Promise.resolve({ ok: false, message: 'Требуется PRO' });
     }
-    var addVal = parseFloat(String(amountRub).replace(',', '.'));
-    if (isNaN(addVal) || addVal <= 0) {
+    var addVal = parseMoneyInput(amountRub);
+    if (addVal === null) {
+      return Promise.resolve({ ok: false, message: 'Введите сумму взноса цифрами, например 10000' });
+    }
+    if (addVal > MAX_RUB_AMOUNT) {
+      return Promise.resolve({ ok: false, message: 'Сумма слишком большая — не более 1 000 000 000 ₽' });
+    }
+    if (addVal <= 0) {
       return Promise.resolve({ ok: false, message: 'Укажите сумму взноса больше 0 ₽' });
     }
 
     var goal = getSavingsGoal();
-    var rounded = Math.round(addVal * 100) / 100;
+    var rounded = addVal;
+    if (goal.currentRub + rounded > MAX_RUB_AMOUNT) {
+      return Promise.resolve({ ok: false, message: 'Сумма слишком большая: баланс копилки превысит 1 000 000 000 ₽' });
+    }
     goal.currentRub = Math.round((goal.currentRub + rounded) * 100) / 100;
 
     var entry = {
@@ -1077,7 +1248,7 @@
         '<form id="savings-contrib-form" novalidate>' +
           '<div class="form-group">' +
             '<label class="form-label" for="sc-amount">Сумма взноса (\u20BD)</label>' +
-            '<input class="form-input" id="sc-amount" name="amountRub" type="text" inputmode="decimal" placeholder="10000" required>' +
+            '<input class="form-input" id="sc-amount" name="amountRub" type="text" inputmode="decimal" maxlength="15" placeholder="10000" required>' +
             '<div class="form-error" id="sc-err"></div>' +
           '</div>' +
           '<div class="form-group">' +
@@ -1111,6 +1282,7 @@
 
     var cfgHtml = '<h2 class="modal-content__title">🎯 Настроить цель накоплений</h2>' +
       '<form id="savings-cfg-form" novalidate>' +
+        '<div class="form-error" id="sg-err" role="alert"></div>' +
         '<div class="form-group">' +
           '<label class="form-label" for="sg-title">Название цели</label>' +
           '<input class="form-input" id="sg-title" name="title" type="text" maxlength="80" value="' + esc(goal.title) + '">' +
@@ -1142,6 +1314,8 @@
             toast('Цель накоплений обновлена', 'success');
             close();
             if (typeof onSaved === 'function') { onSaved(res.goal); }
+          } else {
+            card.querySelector('#sg-err').textContent = res.message || 'Не удалось сохранить цель';
           }
         });
       });
@@ -1335,6 +1509,7 @@
     getWarranties: getWarranties,
     addWarranty: addWarranty,
     removeWarranty: removeWarranty,
+    confirmRemoveWarranty: confirmRemoveWarranty,
     renderWarrantiesSectionHtml: renderWarrantiesSectionHtml,
     openAddWarrantyModal: openAddWarrantyModal,
 

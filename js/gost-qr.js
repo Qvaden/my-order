@@ -16,15 +16,34 @@
   var STORAGE_KEY = 'myorder_default_bank_requisites';
   var PER_PAYMENT_KEY = 'myorder_payment_bank_requisites';
 
+  /**
+   * Проверяет реквизиты по формату банковских полей (баги 7731982, 7732013):
+   * ИНН — 10 или 12 цифр, КПП — 9, расчётный и корр. счёт — 20, БИК — 9.
+   * @param {Object} req
+   * @returns {string} пустая строка, если всё корректно, иначе текст ошибки
+   */
+  function validateRequisites(req) {
+    req = req || {};
+    var name = String(req.name || '').trim();
+    var bankName = String(req.bankName || '').trim();
+    var inn = String(req.payeeInn || '').trim();
+    var kpp = String(req.kpp || '').trim();
+    var acc = String(req.personalAcc || '').trim();
+    var bic = String(req.bic || '').trim();
+    var corr = String(req.correspAcc || '').trim();
+
+    if (!name) { return 'Укажите получателя'; }
+    if (!bankName) { return 'Укажите название банка'; }
+    if (!/^(?:\d{10}|\d{12})$/.test(inn)) { return 'ИНН должен состоять из 10 или 12 цифр'; }
+    if (kpp && !/^\d{9}$/.test(kpp)) { return 'КПП должен состоять из 9 цифр'; }
+    if (!/^\d{20}$/.test(acc)) { return 'Расчётный счёт должен состоять из 20 цифр'; }
+    if (!/^\d{9}$/.test(bic)) { return 'БИК должен состоять из 9 цифр'; }
+    if (corr && !/^\d{20}$/.test(corr)) { return 'Корр. счёт должен состоять из 20 цифр'; }
+    return '';
+  }
+
   function hasValidRequisites(req) {
-    return Boolean(
-      req &&
-      String(req.name || '').trim() &&
-      String(req.personalAcc || '').trim() &&
-      String(req.bankName || '').trim() &&
-      String(req.bic || '').trim() &&
-      String(req.payeeInn || '').trim()
-    );
+    return !validateRequisites(req);
   }
 
   function getSavedRequisites() {
@@ -144,16 +163,17 @@
         '</div>' +
         '<form data-gost-form style="display:flex;flex-direction:column;gap:10px;text-align:left;margin:12px 0;">' +
           '<input class="input" name="name" required placeholder="Получатель (например, УК или организация)" value="' + esc(req.name || '') + '">' +
-          '<div style="display:flex;gap:8px;">' +
-            '<input class="input" name="payeeInn" required placeholder="ИНН получателя" value="' + esc(req.payeeInn || '') + '">' +
-            '<input class="input" name="kpp" placeholder="КПП (если есть)" value="' + esc(req.kpp || '') + '">' +
+          '<div class="gost-qr-fields">' +
+            '<input class="input" name="payeeInn" required inputmode="numeric" maxlength="12" data-digits="12" placeholder="ИНН (10 или 12 цифр)" value="' + esc(req.payeeInn || '') + '">' +
+            '<input class="input" name="kpp" inputmode="numeric" maxlength="9" data-digits="9" placeholder="КПП (9 цифр, если есть)" value="' + esc(req.kpp || '') + '">' +
           '</div>' +
-          '<input class="input" name="personalAcc" required placeholder="Расчётный счёт (20 цифр)" value="' + esc(req.personalAcc || '') + '">' +
-          '<div style="display:flex;gap:8px;">' +
-            '<input class="input" name="bankName" required placeholder="Название банка" value="' + esc(req.bankName || '') + '">' +
-            '<input class="input" name="bic" required placeholder="БИК банка" value="' + esc(req.bic || '') + '">' +
+          '<input class="input" name="personalAcc" required inputmode="numeric" maxlength="20" data-digits="20" placeholder="Расчётный счёт (20 цифр)" value="' + esc(req.personalAcc || '') + '">' +
+          '<input class="input" name="bankName" required placeholder="Название банка" value="' + esc(req.bankName || '') + '">' +
+          '<div class="gost-qr-fields">' +
+            '<input class="input" name="bic" required inputmode="numeric" maxlength="9" data-digits="9" placeholder="БИК банка (9 цифр)" value="' + esc(req.bic || '') + '">' +
+            '<input class="input" name="correspAcc" inputmode="numeric" maxlength="20" data-digits="20" placeholder="Корр. счёт (20 цифр, необязательно)" value="' + esc(req.correspAcc || '') + '">' +
           '</div>' +
-          '<input class="input" name="correspAcc" placeholder="Корр. счёт (необязательно)" value="' + esc(req.correspAcc || '') + '">' +
+          '<div class="form-error" data-gost-error role="alert"></div>' +
           '<div class="gost-qr-footer" style="margin-top:6px;">' +
             '<button type="submit" class="btn btn--primary">Сохранить и сформировать QR</button>' +
             '<button type="button" class="btn btn--secondary" data-gost-action="close">Закрыть</button>' +
@@ -233,6 +253,17 @@
       });
     }
 
+    // В числовые поля реквизитов пропускаем только цифры (баг 7732013).
+    overlay.addEventListener('input', function (e) {
+      var input = e.target.closest ? e.target.closest('[data-digits]') : null;
+      if (!input) return;
+      var max = parseInt(input.getAttribute('data-digits'), 10) || 20;
+      var digits = input.value.replace(/\D+/g, '').slice(0, max);
+      if (digits !== input.value) { input.value = digits; }
+      var err = overlay.querySelector('[data-gost-error]');
+      if (err) { err.textContent = ''; }
+    });
+
     overlay.addEventListener('submit', function (e) {
       var form = e.target.closest('[data-gost-form]');
       if (!form) return;
@@ -246,9 +277,12 @@
         bic: form.elements.bic.value.trim(),
         correspAcc: form.elements.correspAcc.value.trim()
       };
-      if (!hasValidRequisites(req)) {
+      var error = validateRequisites(req);
+      if (error) {
+        var errEl = form.querySelector('[data-gost-error]');
+        if (errEl) { errEl.textContent = error; }
         if (window.VK && window.VK.notify) {
-          window.VK.notify('Заполните обязательные поля реквизитов', 'warning');
+          window.VK.notify(error, 'warning');
         }
         return;
       }
@@ -266,15 +300,17 @@
           content.innerHTML = requisitesFormHtml(getRequisitesForPayment(payment && payment.id));
         }
         if (a === 'mark-paid') {
-          if (window.Payments && typeof window.Payments.toggleStatus === 'function') {
-            window.Payments.toggleStatus(payment.id);
-          } else if (window.DB) {
-            window.DB.update('payments', payment.id, { status: 'paid' }).then(function () {
-              if (window.Payments && window.Payments.render) window.Payments.render();
-            });
-          }
-          if (window.Personalization) {
-            window.Personalization.triggerFeedback('task_done');
+          if (payment.status !== 'paid') {
+            if (window.Payments && typeof window.Payments.toggleStatus === 'function') {
+              window.Payments.toggleStatus(payment.id);
+            } else if (window.DB) {
+              window.DB.update('payments', payment.id, { status: 'paid' }).then(function () {
+                if (window.Payments && window.Payments.render) window.Payments.render();
+              });
+            }
+            if (window.Personalization) {
+              window.Personalization.triggerFeedback('task_done');
+            }
           }
           close();
         }
@@ -290,6 +326,7 @@
     getSavedRequisites: getSavedRequisites,
     getRequisitesForPayment: getRequisitesForPayment,
     hasValidRequisites: hasValidRequisites,
+    validateRequisites: validateRequisites,
     saveRequisites: saveRequisites
   };
 

@@ -321,11 +321,29 @@
    */
   function fitText(doc, text, maxWidth) {
     var value = String(text);
-    if (doc.getTextWidth(value) <= maxWidth) { return value; }
+    var fontSize = 8.5;
+    try {
+      var size = doc.internal.getFontSize();
+      if (size && isFinite(size)) { fontSize = size; }
+    } catch (e) {}
+    // У встроенного PT Sans нет таблицы ширин, поэтому getTextWidth для
+    // кириллицы может врать. Дополнительно ограничиваем по символам:
+    // так длинное название не вылезет за рамку колонки (баг 7731932).
+    function tooWide(str) {
+      var estimated = str.length * fontSize * 0.62;
+      if (estimated > maxWidth) { return true; }
+      try {
+        var measured = doc.getTextWidth(str);
+        return isFinite(measured) && measured > maxWidth;
+      } catch (e) {
+        return false;
+      }
+    }
+    if (!tooWide(value)) { return value; }
 
     var tail = '\u2026';
     var cut = value.length;
-    while (cut > 1 && doc.getTextWidth(value.slice(0, cut) + tail) > maxWidth) {
+    while (cut > 1 && tooWide(value.slice(0, cut) + tail)) {
       cut -= 1;
     }
     return value.slice(0, cut) + tail;
@@ -343,8 +361,12 @@
    */
   function cellLine(doc, value, x, w, baselineY, align, pad) {
     var text = fitText(doc, cellText(value), w - pad * 2);
+    var measured = 0;
+    try { measured = doc.getTextWidth(text); } catch (e) {}
+    if (!isFinite(measured) || measured < 0) { measured = 0; }
+    measured = Math.min(measured, w - pad * 2);
     var px = align === 'right'
-      ? x + w - pad - doc.getTextWidth(text)
+      ? x + w - pad - measured
       : x + pad;
     doc.text(text, px, baselineY);
   }
@@ -704,13 +726,37 @@
    * @returns {Promise<string>} имя файла
    */
   function downloadReport(doc, fileName) {
-    return new Promise(function (resolve) {
+    return new Promise(function (resolve, reject) {
+      // В iframe/вебвью ВКонтакте doc.save() может молча ничего не сохранить
+      // (баг 7731852). Скачиваем Blob через <a download> — тот же способ,
+      // что и для резервной копии.
+      try {
+        var blob = doc.output('blob');
+        if (blob && window.URL && URL.createObjectURL) {
+          var url = URL.createObjectURL(blob);
+          var a = document.createElement('a');
+          a.href = url;
+          a.download = fileName;
+          a.style.display = 'none';
+          document.body.appendChild(a);
+          a.click();
+          setTimeout(function () {
+            if (a.parentNode) { a.parentNode.removeChild(a); }
+            URL.revokeObjectURL(url);
+          }, 2000);
+          resolve(fileName);
+          return;
+        }
+      } catch (err) {
+        console.info('[PdfExporter] Blob-скачивание не сработало:', err && err.message || err);
+      }
       try {
         doc.save(fileName);
+        resolve(fileName);
       } catch (err) {
         console.info('[PdfExporter] doc.save не сработал:', err && err.message || err);
+        reject(err || new Error('Не удалось сохранить PDF'));
       }
-      resolve(fileName);
     });
   }
 

@@ -676,7 +676,15 @@
 
     function closeFn() { closeModalOverlay(overlay); }
 
-    overlay.addEventListener('click', function (e) { if (e.target === overlay) closeFn(); });
+    // Баг 7732005: закрываем по клику на фон только если жест начался на
+    // фоне, а не на карточке (выделение текста с выходом за рамки).
+    overlay.addEventListener('pointerdown', function (e) {
+      overlay._downOnOverlay = e.target === overlay;
+    });
+    overlay.addEventListener('click', function (e) {
+      if (e.target === overlay && overlay._downOnOverlay) closeFn();
+      overlay._downOnOverlay = false;
+    });
 
     overlay._onKeydown = function (e) {
       if (e.key !== 'Escape') return;
@@ -780,6 +788,7 @@
         '<div class="form-group">' +
           '<label class="form-label" for="f-due">Дата</label>' +
           '<input class="form-input" id="f-due" name="dueDate" type="date" ' +
+            'min="1900-01-01" max="9999-12-31" ' +
             'value="' + esc(isNew ? '' : (task.dueDate || '')) + '">' +
           '<div class="form-error" id="e-dueDate"></div>' +
         '</div>' +
@@ -904,7 +913,9 @@
     updatePreview();
 
     function applyFormat(openTag, closeTag, placeholder) {
-      var input = activeTarget || descInp || titleInp;
+      // Баг 7731950: панель форматирования относится к описанию. Раньше, если
+      // курсор оставался в поле «Название», разметка вставлялась туда.
+      var input = descInp;
       if (!input) return;
       var start = input.selectionStart != null ? input.selectionStart : input.value.length;
       var end = input.selectionEnd != null ? input.selectionEnd : input.value.length;
@@ -924,7 +935,7 @@
     }
 
     function insertEmoji(em) {
-      var input = activeTarget || descInp || titleInp;
+      var input = descInp;
       if (!input) return;
       var start = input.selectionStart != null ? input.selectionStart : input.value.length;
       var end = input.selectionEnd != null ? input.selectionEnd : input.value.length;
@@ -1018,6 +1029,29 @@
 
     if (!title) fail('title', 'Укажите название дела');
     else if (title.length > 100) fail('title', 'Не длиннее 100 символов');
+
+    // Баг 7731965: строгая проверка даты — год ровно 4 цифры, дата существует.
+    var dueInput = card.querySelector('[name="dueDate"]');
+    if (dueDate) {
+      var dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dueDate);
+      var dateOk = false;
+      if (dm) {
+        var dc = new Date(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3]));
+        dateOk = dc.getFullYear() === Number(dm[1]) &&
+          dc.getMonth() === Number(dm[2]) - 1 &&
+          dc.getDate() === Number(dm[3]);
+      }
+      if (!dateOk) {
+        fail('dueDate', 'Введите дату в формате ДД.ММ.ГГГГ');
+      }
+    } else if (dueInput && dueInput.validity && dueInput.validity.badInput) {
+      fail('dueDate', 'Введите дату в формате ДД.ММ.ГГГГ');
+    }
+
+    // Баг 7731919: повтор без даты не срабатывает — просим указать дату.
+    if (recurring && recurring !== 'none' && !dueDate) {
+      fail('dueDate', 'Укажите дату для повторяющегося дела');
+    }
 
     if (dueTime && !dueDate) {
       fail('dueTime', 'Если указано время — должна быть указана дата');
@@ -1263,22 +1297,12 @@
       return;
     }
 
-    // Клик по карточке мимо кнопок — переключение чекбокса
-    var card = e.target.closest('.task-card');
-    if (card) {
-      toggleComplete(Number(card.getAttribute('data-id')));
-    }
+    // Баг 7731974: статус «выполнено» ставится только чекбоксом —
+    // клик по остальной площади карточки ничего не переключает.
   }
 
   function onAppKeydown(e) {
-    if (e.key !== 'Enter' && e.key !== ' ') return;
-    if (!e.target.closest) return;
-
-    var card = e.target.closest('.task-card');
-    if (card && !card.contains(e.target.closest('button'))) {
-      e.preventDefault();
-      toggleComplete(Number(card.getAttribute('data-id')));
-    }
+    // Клавиатурное переключение доступно только через фокус на чекбоксе.
   }
 
   /* ================================================================

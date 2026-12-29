@@ -858,8 +858,12 @@
 
     var name = card.querySelector('[name="name"]').value.trim();
     var category = card.querySelector('[name="category"]').value;
-    var issuedDate = card.querySelector('[name="issuedDate"]').value;
-    var expiryDate = card.querySelector('[name="expiryDate"]').value;
+    var issuedInput = card.querySelector('[name="issuedDate"]');
+    var expiryInput = card.querySelector('[name="expiryDate"]');
+    var issuedDate = issuedInput.value;
+    var expiryDate = expiryInput.value;
+    var issuedRaw = issuedDate || (issuedInput.validity && issuedInput.validity.badInput ? String(issuedInput.getAttribute('data-raw') || '') : '');
+    var expiryRaw = expiryDate || (expiryInput.validity && expiryInput.validity.badInput ? String(expiryInput.getAttribute('data-raw') || '') : '');
     var reminderDays = Number(card.querySelector('[name="reminderDays"]').value);
 
     if (!name) {
@@ -868,13 +872,19 @@
       fail('name', 'Не длиннее 100 символов');
     }
 
-    if (issuedDate && !isValidIsoDate(issuedDate)) {
-      fail('issuedDate', 'Укажите корректную дату выдачи в формате ГГГГ-ММ-ДД');
+    // Баг 7731918: человекочитаемое сообщение с конкретным полем и введённым
+    // значением вместо технической ошибки валидации БД.
+    var issuedInvalid = (issuedDate && !isValidIsoDate(issuedDate)) ||
+      (issuedInput.validity && issuedInput.validity.badInput);
+    if (issuedInvalid) {
+      fail('issuedDate', 'Введите дату выдачи в формате ДД.ММ.ГГГГ' +
+        (issuedRaw ? ': получено «' + issuedRaw + '»' : ''));
     }
 
-    if (expiryDate) {
+    if (expiryDate || (expiryInput.validity && expiryInput.validity.badInput)) {
       if (!isValidIsoDate(expiryDate)) {
-        fail('expiryDate', 'Укажите корректную дату окончания в формате ГГГГ-ММ-ДД');
+        fail('expiryDate', 'Введите дату окончания действия в формате ДД.ММ.ГГГГ' +
+          (expiryRaw ? ': получено «' + expiryRaw + '»' : ''));
       } else if (issuedDate && isValidIsoDate(issuedDate) && expiryDate < issuedDate) {
         fail('expiryDate', 'Дата окончания не может быть раньше даты выдачи');
       }
@@ -1003,7 +1013,11 @@
       if (wAction === 'add') {
         window.ValuePack.openAddWarrantyModal(function () { paint(); });
       } else if (wAction === 'delete' && wId) {
-        window.ValuePack.removeWarranty(wId).then(function () { paint(); });
+        if (typeof window.ValuePack.confirmRemoveWarranty === 'function') {
+          window.ValuePack.confirmRemoveWarranty(wId, function () { paint(); });
+        } else {
+          window.ValuePack.removeWarranty(wId).then(function () { paint(); });
+        }
       }
       return;
     }

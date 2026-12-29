@@ -758,6 +758,7 @@ a {
   max-width: 420px;
   max-height: calc(100dvh - var(--space-8));
   overflow-y: auto;
+  overflow-x: hidden;
   background: var(--color-surface);
   border-radius: var(--radius-lg);
   padding: var(--space-5);
@@ -1038,12 +1039,14 @@ body.modal-open {
 
 .status-toggle:hover {
   background: var(--tint-success);
-  border-color: var(--color-success);
-  color: var(--color-success);
 }
 
 .status-toggle--paid {
   color: var(--color-success);
+}
+
+.status-toggle--paid:hover {
+  border-color: var(--color-success);
 }
 
 .status-toggle__dot {
@@ -1718,6 +1721,7 @@ body.modal-open {
 .form-textarea {
   resize: vertical;
   min-height: 72px;
+  max-height: 180px; /* баг 7731845: нельзя растягивать поле бесконечно */
 }
 
 /* -----------------------------------------------------------
@@ -6334,7 +6338,8 @@ button.btn--icon:active {
 .task-fmt-color-popover {
   position: absolute;
   top: calc(100% + 6px);
-  left: 0;
+  left: auto;
+  right: 0; /* баг 7731943: не вылезаем за правый край и не плодим скролл */
   z-index: 120;
   display: flex;
   gap: 8px;
@@ -6362,9 +6367,11 @@ button.btn--icon:active {
 .task-fmt-emoji-popover {
   position: absolute;
   top: calc(100% + 6px);
-  left: 0;
+  left: auto;
+  right: 0; /* баг 7731935: отступ от правого края и скроллбара модалки */
   z-index: 120;
   width: 240px;
+  max-width: calc(100vw - 64px);
   max-height: 160px;
   overflow-y: auto;
   display: grid;
@@ -6415,6 +6422,22 @@ button.btn--icon:active {
 .task-fmt-preview-content {
   color: var(--color-text-primary);
   line-height: 1.45;
+  /* баг 7731954: длинное слово/название переносится внутри рамки */
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  min-width: 0;
+}
+
+.task-fmt-preview-content strong,
+.task-fmt-preview-content em,
+.task-fmt-preview-content del,
+.task-fmt-preview-content mark {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.task-fmt-preview-box {
+  overflow: hidden;
 }
 
 /* Rich Text классы в карточке и предпросмотре */
@@ -7665,4 +7688,234 @@ body.printing-mode .nav-bottom {
 .onboarding-actions .btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+/* ============================================================
+   Волна 3: точечные исправления вёрстки из отчётов VK Testers
+   ============================================================ */
+
+/* 7731849: при блокировке скролла под модалкой интерфейс не сдвигается */
+html {
+  scrollbar-gutter: stable;
+}
+body.modal-open {
+  padding-right: var(--scrollbar-width, 0px);
+}
+
+/* 7731872: плашка «Моя квартира» не прижата ко дню недели */
+.home-hero__date {
+  margin-bottom: 8px;
+}
+.property-pill {
+  max-width: 100%;
+  margin-top: 4px;
+  overflow: hidden;
+}
+.property-pill__title {
+  min-width: 0;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 7731903: длинное название объекта в меню обрезается многоточием */
+.property-menu-item {
+  min-width: 0;
+  overflow: hidden;
+}
+.property-menu-item__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.property-menu-item__icon,
+.property-menu-item__check {
+  flex-shrink: 0;
+}
+
+/* 7731928: поля реквизитов QR-кода */
+.gost-qr-fields {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.gost-qr-fields .input {
+  flex: 1 1 140px;
+  min-width: 0;
+  width: auto;
+}
+
+/* 7731892 / 7731836: кнопки размера текста не выходят за блок */
+.font-size-segments {
+  flex-wrap: wrap;
+}
+.font-size-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-left: var(--space-2);
+  padding-right: var(--space-2);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+/* 7731929: ссылка-приглашение в семье переносится и не выходит за блок */
+.family-invite-box {
+  display: block;
+  max-width: 100%;
+  margin: var(--space-2) 0 var(--space-2);
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--color-background);
+  border: 1px solid var(--color-border);
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  user-select: all;
+}
+.family-invite-box[hidden] {
+  display: none;
+}
+.backup-status,
+.backup-family__status,
+.backup-section__hint,
+.backup-cloud__buttons .btn {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.backup-cloud__buttons .btn {
+  white-space: normal;
+  min-width: 0;
+}
+
+/* 7731939: отступ подсказки восстановления PIN от кнопки */
+.backup-pin__recovery {
+  margin-top: var(--space-3);
+  margin-bottom: var(--space-1);
+}
+
+/* 7731957: поле PIN в модалке крупное и в стиле размера текста */
+.modal-content .pin-input,
+.modal-content input.pin-input {
+  width: min(100%, 240px);
+  min-height: 52px;
+  padding: var(--space-3);
+  font-size: var(--fs-2xl);
+  letter-spacing: 0.4em;
+  text-indent: 0.4em;
+}
+.modal-content .pin-grid,
+.modal-content .pin-circles {
+  min-height: 56px;
+}
+
+/* 7731926: онбординг и согласие адаптированы под тёмную тему */
+[data-theme="dark"] .onboarding-card {
+  background: #1e293b;
+  color: #f1f5f9;
+  border-color: rgba(255, 255, 255, 0.12);
+}
+[data-theme="dark"] .onboarding-card__title {
+  color: #f8fafc;
+}
+[data-theme="dark"] .onboarding-card__desc {
+  color: #cbd5e1;
+}
+[data-theme="dark"] .onboarding-dot {
+  background: rgba(255, 255, 255, 0.25);
+}
+[data-theme="dark"] .consent-check {
+  background: rgba(148, 163, 184, 0.12);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #cbd5e1;
+}
+[data-theme="dark"] .onboarding-card__step {
+  background: rgba(59, 130, 246, 0.22);
+  color: #93c5fd;
+}
+.onboarding-actions {
+  flex-wrap: wrap;
+}
+
+/* 7732214: значения в сводке выровнены по одной линии */
+.home-summary__label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.4em;
+  line-height: 1.2;
+}
+.home-summary__hint {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 1.4em;
+}
+
+/* 7731827: текст кнопки «Добавить» не выходит за подложку */
+.btn {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+  line-height: 1.25;
+}
+
+/* 7731825: длинные названия в карточках гарантий не выходят за экран */
+.warranty-card,
+.warranty-vault-item,
+.warranty-item {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.warranty-card *,
+.warranty-vault-item * {
+  min-width: 0;
+}
+
+/* 7731835: плитки статистики не накладываются при скролле */
+.stats-grid,
+.stats-cards {
+  position: relative;
+  z-index: 0;
+}
+.stats-grid > *,
+.stats-cards > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* 7731877 / 7731845: описание дела не растягивает модалку бесконечно */
+.form-textarea {
+  max-height: 180px;
+  overflow-y: auto;
+  resize: vertical;
+}
+.task-card__title,
+.task-card__desc,
+.task-card__header {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* 7731848: таблица справки ЖКУ не выходит за границы предпросмотра */
+.print-host__paper table {
+  width: 100%;
+  max-width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+.print-host__paper th,
+.print-host__paper td {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.print-host__paper {
+  max-width: min(210mm, 100%);
+  box-sizing: border-box;
 }

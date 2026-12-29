@@ -728,9 +728,7 @@
           '<label class="switch" for="f-paid">' +
             '<input type="checkbox" id="f-paid"' + (isPaid ? ' checked' : '') + '>' +
             '<span class="switch__track" aria-hidden="true"></span>' +
-            '<span class="switch__label" id="f-paid-label">' +
-              (isPaid ? 'Оплачено' : 'Ожидает оплаты') +
-            '</span>' +
+            '<span class="switch__label" id="f-paid-label">Оплачено</span>' +
           '</label>' +
         '</div>' +
 
@@ -777,9 +775,9 @@
     var paidInput = card.querySelector('#f-paid');
     var paidLabel = card.querySelector('#f-paid-label');
 
-    paidInput.addEventListener('change', function () {
-      paidLabel.textContent = paidInput.checked ? 'Оплачено' : 'Ожидает оплаты';
-    });
+    // Подпись переключателя всегда «Оплачено» (баг 7732590): раньше в новой
+    // форме он назывался «Ожидает оплаты», но включение всё равно ставило paid.
+    paidLabel.textContent = 'Оплачено';
 
     // Снимаем подсветку ошибки при вводе
     ['title', 'amount', 'date', 'category'].forEach(function (name) {
@@ -788,6 +786,16 @@
         input.classList.remove('is-invalid');
         card.querySelector('#e-' + name).textContent = '';
       });
+    });
+
+    // Баг 7732011: в поле суммы не должны отображаться буквы и посторонние
+    // символы. Минус сохраняем намеренно — как явный сигнал для валидации
+    // «Сумма не может быть отрицательной». Пробелы-разделители тысяч убираем
+    // сразу (баг 7731916).
+    var amountInput = card.querySelector('[name="amount"]');
+    amountInput.addEventListener('input', function () {
+      var cleaned = amountInput.value.replace(/[^\d.,\-−]/g, '');
+      if (cleaned !== amountInput.value) { amountInput.value = cleaned; }
     });
 
     card.querySelector('[data-action="cancel"]').addEventListener('click', close);
@@ -831,18 +839,31 @@
       fail('title', 'Не длиннее 100 символов');
     }
 
-    // Сумму принимаем с запятой или точкой; в БД — строго целые копейки
-    var normalized = rawAmount.replace(',', '.');
+    // Сумму принимаем с запятой или точкой и пробелами-разделителями тысяч;
+    // в БД — строго целые копейки. Сначала сообщаем о понятной причине
+    // (отрицательная сумма, буквы), и только потом о дробной части.
+    var cleanedAmount = rawAmount.replace(/[\s\u00A0\u202F]/g, '');
+    var normalized = cleanedAmount.replace(',', '.');
     var amount = null;
+    var MAX_KOPECKS = 100000000000; // 1 млрд ₽ — разумный верхний предел
 
-    if (!normalized) {
+    if (!cleanedAmount) {
       fail('amount', 'Укажи сумму');
-    } else if (!/^\d*\.?\d{0,2}$/.test(normalized)) {
+    } else if (/^[-−]/.test(cleanedAmount)) {
+      fail('amount', 'Сумма не может быть отрицательной');
+    } else if (!/^\d+[.,]?\d*$/.test(cleanedAmount)) {
+      fail('amount', 'Введите сумму цифрами, например 1250,50');
+    } else if (/[.,]\d{3,}/.test(cleanedAmount)) {
       fail('amount', 'Не больше двух знаков после разделителя');
+    } else if (!/^\d+(?:\.\d{0,2})?$/.test(normalized)) {
+      fail('amount', 'Введите сумму цифрами, например 1250,50');
     } else {
       amount = Math.round(parseFloat(normalized) * 100);
       if (!Number.isInteger(amount) || amount <= 0) {
         fail('amount', 'Сумма должна быть больше нуля');
+      } else if (amount > MAX_KOPECKS) {
+        fail('amount', 'Слишком большая сумма — не более 1 000 000 000 ₽');
+        amount = null;
       }
     }
 

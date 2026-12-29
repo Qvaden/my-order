@@ -169,11 +169,44 @@
    * @param {string} unitOrType
    * @returns {string}
    */
+  /** Максимальное показание счётчика (защита от экспоненциальной записи). */
+  var MAX_READING = 999999999;
+
+  /**
+   * Русское склонение числительных: plural(2, 'запись', 'записи', 'записей').
+   * @param {number} n
+   * @param {string} one
+   * @param {string} few
+   * @param {string} many
+   * @returns {string}
+   */
+  function plural(n, one, few, many) {
+    var mod10 = n % 10;
+    var mod100 = n % 100;
+    if (mod10 === 1 && mod100 !== 11) { return one; }
+    if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) { return few; }
+    return many;
+  }
+
+  /**
+   * Число без экспоненциальной записи и с разрядами через пробел.
+   * @param {number} num
+   * @returns {string}
+   */
+  function formatNumber(num) {
+    if (typeof num !== 'number' || !isFinite(num)) { return '—'; }
+    try {
+      return num.toLocaleString('ru-RU', { maximumFractionDigits: 3 });
+    } catch (e) {
+      return String(num);
+    }
+  }
+
   function formatReading(value, unitOrType) {
     var num = typeof value === 'number' ? value : parseFloat(String(value).replace(',', '.'));
     if (value === null || value === undefined || isNaN(num)) { return '—'; }
     var unit = typeConfig(unitOrType) ? getTypeUnit(unitOrType) : (unitOrType || '');
-    return String(num) + (unit ? ' ' + unit : '');
+    return formatNumber(num) + (unit ? ' ' + unit : '');
   }
 
   /**
@@ -186,7 +219,7 @@
     if (typeof value !== 'number' || isNaN(value)) { return '—'; }
     var unit = typeConfig(unitOrType) ? getTypeUnit(unitOrType) : (unitOrType || '');
     var sign = value > 0 ? '+' : '';
-    return sign + String(value) + (unit ? ' ' + unit : '');
+    return sign + formatNumber(value) + (unit ? ' ' + unit : '');
   }
 
   /**
@@ -624,8 +657,8 @@
       '<form id="meter-form" novalidate>' +
         '<div class="form-group">' +
           '<label class="form-label" for="f-name">Название</label>' +
-          '<input class="form-input" id="f-name" name="name" type="text" maxlength="100" ' +
-            'autocomplete="off" placeholder="Холодная вода в ванной">' +
+          '<input class="form-input" id="f-name" name="name" type="text" maxlength="60" ' +
+            'autocomplete="off" placeholder="Холодная вода">' +
           '<div class="form-error" id="e-name"></div>' +
         '</div>' +
 
@@ -645,7 +678,7 @@
         '<div class="form-group">' +
           '<label class="form-label" for="f-initial">Начальное показание</label>' +
           '<input class="form-input" id="f-initial" name="initial" type="text" inputmode="decimal" ' +
-            'autocomplete="off" placeholder="0" value="0">' +
+            'autocomplete="off" placeholder="0" value="0" maxlength="12">' +
           '<div class="form-error" id="e-initial"></div>' +
         '</div>' +
 
@@ -740,6 +773,8 @@
         fail('initial', 'Число, не больше одного знака после запятой');
       } else if (parsed < 0) {
         fail('initial', 'Начальное показание не может быть отрицательным');
+      } else if (parsed > MAX_READING) {
+        fail('initial', 'Слишком большое показание — не более 999 999 999');
       } else {
         initial = parsed;
       }
@@ -818,7 +853,7 @@
         '<div class="form-group">' +
           '<label class="form-label" for="f-value">Текущее показание' + (unit ? ' (' + esc(unit) + ')' : '') + '</label>' +
           '<input class="form-input" id="f-value" name="value" type="text" inputmode="decimal" ' +
-            'autocomplete="off" placeholder="Например: ' + (prevValue !== null ? prevValue + 5 : '105') + '" ' +
+            'autocomplete="off" maxlength="12" placeholder="Например: ' + (prevValue !== null ? formatReading(prevValue + 5, '') : '105') + '" ' +
             'aria-describedby="e-value">' +
           '<div class="form-error" id="e-value"></div>' +
         '</div>' +
@@ -951,6 +986,8 @@
       fail('value', 'Число, не больше одного знака после запятой');
     } else if (value < 0) {
       fail('value', 'Показание не может быть отрицательным');
+    } else if (value > MAX_READING) {
+      fail('value', 'Слишком большое показание — не более 999 999 999');
     }
 
     if (!date) {
@@ -1048,7 +1085,7 @@
         '<button type="button" class="icon-btn" data-action="back" aria-label="Назад к списку счётчиков">' + ICON_BACK + '</button>' +
         '<div style="min-width: 0;">' +
           '<h2 class="modal-content__title" style="margin-bottom: 0;">История показаний</h2>' +
-          '<p class="modal-content__text">' + esc(meter.name) + ' · ' + readingsDesc.length + ' записей</p>' +
+          '<p class="modal-content__text">' + esc(meter.name) + ' · ' + readingsDesc.length + ' ' + plural(readingsDesc.length, 'запись', 'записи', 'записей') + '</p>' +
         '</div>' +
       '</div>' +
       '<div class="form-error" id="e-delete" role="alert"></div>' +

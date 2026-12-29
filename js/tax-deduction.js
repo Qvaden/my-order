@@ -14,6 +14,181 @@
     return Boolean(window.ProManager && window.ProManager.isPro && window.ProManager.isPro());
   }
 
+  /** Экранирование пользовательских строк в HTML (XSS). */
+  function esc(v) {
+    return String(v === null || v === undefined ? '' : v)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function getPaidYear(year) {
+    var targetYear = String(year || new Date().getFullYear());
+    return window.DB.getAll('payments').then(function (all) {
+      return {
+        year: targetYear,
+        payments: (all || []).filter(function (p) {
+          return p.status === 'paid' && p.date && p.date.indexOf(targetYear) === 0;
+        })
+      };
+    });
+  }
+
+  /**
+   * Скачивает PDF через Blob-ссылку: работает и в вебвью/iframe ВКонтакте,
+   * где doc.save() и window.print() могут быть недоступны (баг 7731852).
+   */
+  function downloadPdf(doc, fileName) {
+    try {
+      var blob = doc.output('blob');
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function () {
+        if (a.parentNode) { a.parentNode.removeChild(a); }
+        URL.revokeObjectURL(url);
+      }, 2000);
+      return true;
+    } catch (e) {
+      try {
+        doc.save(fileName);
+        return true;
+      } catch (e2) {
+        return false;
+      }
+    }
+  }
+
+  /**
+   * Генерирует PDF-справку (А4, книжная) с таблицей платежей.
+   * @param {string} year
+   * @returns {Promise<string>} имя файла
+   */
+  function generateTaxPdf(year) {
+    var deps = [];
+    if (window.Lazy && window.Lazy.loadPdfKit) {
+      deps.push(window.Lazy.loadPdfKit());
+    } else if (!(window.jspdf && window.jspdf.jsPDF)) {
+      return Promise.reject(new Error('Библиотека PDF не загружена'));
+    }
+    return Promise.all([getPaidYear(year)].concat(deps)).then(function (res) {
+      var data = res[0];
+      var ctor = window.jspdf && (window.jspdf.jsPDF || window.jspdf);
+      if (typeof ctor !== 'function') { throw new Error('PDF недоступен'); }
+      var doc = new ctor({ unit: 'pt', format: 'a4', orientation: 'portrait' });
+      var font = window.PdfFontCyrillic;
+      if (font && font.base64) {
+        doc.addFileToVFS(font.fileName, font.base64);
+        doc.addFont(font.fileName, font.family, 'normal');
+        doc.setFont(font.family, 'normal');
+      }
+      doc.setTextColor(0);
+      var M = 40, W = 595.28, H = 841.89, BOTTOM = H - 60;
+      var totalKop = 0;
+      data.payments.forEach(function (p) { totalKop += (p.amount || 0); });
+      var totalRub = totalKop / 100;
+
+      doc.setFontSize(15);
+      doc.text('Справка-реестр расходов на оплату жилья и ЖКУ', M, M + 12);
+      doc.setFontSize(9);
+      doc.text('Отчётный период: 01.01.' + data.year + ' — 31.12.' + data.year, M, M + 28);
+      doc.setLineWidth(1);
+      doc.line(M, M + 36, W - M, M + 36);
+      var y = M + 50;
+
+      var cols = [
+        { t: '№', w: 26, a: 'left' },
+        { t: 'Дата', w: 58, a: 'left' },
+        { t: 'Назначение платежа', w: 200, a: 'left' },
+        { t: 'Категория', w: 100, a: 'left' },
+        { t: 'Сумма', w: (W - M * 2) - 384, a: 'right' }
+      ];
+
+      function fit(text, maxW, size) {
+        var value = String(text);
+        doc.setFontSize(size || 8.5);
+        var safe = value.length * (size || 8.5) * 0.62 + 4;
+        if (safe <= maxW && doc.getTextWidth(value) <= maxW) { return value; }
+        var cut = value.length;
+        while (cut > 1 && (cut * (size || 8.5) * 0.62 > maxW || doc.getTextWidth(value.slice(0, cut) + '…') > maxW)) {
+          cut--;
+        }
+        return value.slice(0, cut) + '…';
+      }
+
+      function header(yy) {
+        doc.setFontSize(8);
+        var x = M;
+        cols.forEach(function (c) {
+          doc.text(fit(c.t.toUpperCase(), c.w - 6, 8), c.a === 'right' ? x + c.w - 4 : x + 3, yy + 12,
+            { align: c.a === 'right' ? 'right' : 'left' });
+          x += c.w;
+        });
+        doc.setLineWidth(0.8);
+        doc.line(M, yy + 17, W - M, yy + 17);
+        return yy + 20;
+      }
+
+      y = header(y);
+      data.payments.forEach(function (p, idx) {
+        if (y + 16 > BOTTOM) {
+          doc.addPage();
+          y = header(M);
+        }
+        var rub = ((p.amount || 0) / 100).toLocaleString('ru-RU', { minimumFractionDigits: 2 });
+        var vals = [String(idx + 1), p.date || '—', p.title || 'Платёж', p.category || 'ЖКУ', rub + ' ₽'];
+        var x = M;
+        doc.setFontSize(8.5);
+        vals.forEach(function (v, ci) {
+          var c = cols[ci];
+          var txt = fit(v, c.w - 6, 8.5);
+          doc.text(txt, c.a === 'right' ? x + c.w - 4 : x + 3, y + 10,
+            { align: c.a === 'right' ? 'right' : 'left' });
+          x += c.w;
+        });
+        doc.setDrawColor(210);
+        doc.setLineWidth(0.4);
+        doc.line(M, y + 15, W - M, y + 15);
+        doc.setDrawColor(0);
+        y += 16;
+      });
+      if (!data.payments.length) {
+        doc.setFontSize(9);
+        doc.text('Нет оплаченных счетов за этот год', M, y + 12);
+        y += 20;
+      }
+
+      if (y + 70 > BOTTOM) { doc.addPage(); y = M; }
+      y += 16;
+      doc.setLineWidth(0.8);
+      doc.rect(M, y, W - M * 2, 52);
+      doc.setFontSize(10);
+      doc.text('ИТОГО ОПЛАЧЕНО ЗА ' + data.year + ' Г.: ' +
+        totalRub.toLocaleString('ru-RU', { minimumFractionDigits: 2 }) + ' ₽', M + 8, y + 20);
+      doc.setFontSize(9);
+      doc.text('Потенциальный налоговый вычет (13%): ' +
+        Math.round(totalRub * 0.13).toLocaleString('ru-RU') + ' ₽', M + 8, y + 38);
+
+      var pages = doc.internal.getNumberOfPages();
+      for (var i = 1; i <= pages; i++) {
+        doc.setPage(i);
+        doc.setFontSize(7.5);
+        doc.setTextColor(120);
+        doc.text('«Мой Порядок» · справка сформирована автоматически', M, H - 28);
+        doc.text('Стр. ' + i + ' из ' + pages, W - M, H - 28, { align: 'right' });
+      }
+
+      var fileName = 'spravka_ZhKU_' + data.year + '.pdf';
+      if (!downloadPdf(doc, fileName)) {
+        throw new Error('Не удалось сохранить PDF');
+      }
+      return fileName;
+    });
+  }
+
   function generateTaxReportHtml(year) {
     if (!window.DB) return Promise.reject(new Error('База данных не готова'));
 
@@ -36,9 +211,9 @@
         var rub = ((p.amount || 0) / 100).toLocaleString('ru-RU', { minimumFractionDigits: 2 });
         return '<tr>' +
           '<td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:center;color:#1e293b;">' + (idx + 1) + '</td>' +
-          '<td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;color:#1e293b;">' + (p.date || '—') + '</td>' +
-          '<td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;color:#0f172a;"><strong>' + (p.title || 'Платёж') + '</strong></td>' +
-          '<td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;color:#334155;">' + (p.category || 'ЖКУ') + '</td>' +
+          '<td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;color:#1e293b;">' + esc(p.date || '—') + '</td>' +
+          '<td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;color:#0f172a;overflow-wrap:anywhere;word-break:break-word;"><strong>' + esc(p.title || 'Платёж') + '</strong></td>' +
+          '<td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;color:#334155;overflow-wrap:anywhere;">' + esc(p.category || 'ЖКУ') + '</td>' +
           '<td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:700;color:#0f172a;">' + rub + ' ₽</td>' +
         '</tr>';
       }).join('');
@@ -48,7 +223,7 @@
           '<h1 class="title" style="font-size:22px;font-weight:800;text-transform:uppercase;margin:0 0 8px 0;color:#0f172a;letter-spacing:0.02em;">Справка-реестр расходов на оплату жилья и ЖКУ</h1>' +
           '<div class="meta" style="font-size:13px;color:#64748b;">Отчётный период: 01.01.' + targetYear + ' — 31.12.' + targetYear + ' · Сформировано в сервисе «Мой Порядок»</div>' +
         '</div>' +
-        '<table style="width:100%;border-collapse:collapse;margin-top:16px;font-size:13px;background:transparent;">' +
+        '<table style="width:100%;max-width:100%;table-layout:fixed;border-collapse:collapse;margin-top:16px;font-size:13px;background:transparent;">' +
           '<thead>' +
             '<tr>' +
               '<th style="width:40px;text-align:center;background:#f8fafc;padding:10px 12px;border-bottom:2px solid #cbd5e1;color:#0f172a;font-weight:700;">№</th>' +
@@ -78,9 +253,9 @@
             '.header { border-bottom: 2px solid #0f172a; padding-bottom: 16px; margin-bottom: 24px; }' +
             '.title { font-size: 22px; font-weight: bold; text-transform: uppercase; margin: 0 0 8px 0; color: #0f172a; }' +
             '.meta { font-size: 13px; color: #64748b; }' +
-            'table { width: 100%; border-collapse: collapse; margin-top: 16px; font-size: 13px; }' +
-            'th { background: #f8fafc; padding: 10px 12px; border-bottom: 2px solid #cbd5e1; text-align: left; color: #0f172a; }' +
-            'td { padding: 8px 12px; border-bottom: 1px solid #e2e8f0; color: #1e293b; }' +
+            'table { width: 100%; max-width: 100%; table-layout: fixed; border-collapse: collapse; margin-top: 16px; font-size: 13px; }' +
+            'th { background: #f8fafc; padding: 10px 12px; border-bottom: 2px solid #cbd5e1; text-align: left; color: #0f172a; overflow-wrap: anywhere; }' +
+            'td { padding: 8px 12px; border-bottom: 1px solid #e2e8f0; color: #1e293b; overflow-wrap: anywhere; word-break: break-word; }' +
             '.summary-box { margin-top: 32px; padding: 20px; background: #f8fafc; border-radius: 8px; display: flex; justify-content: space-between; align-items: center; border: 1px solid #e2e8f0; }' +
             '.summary-total { font-size: 16px; font-weight: bold; color: #0f172a; }' +
             '.tax-hint { font-size: 14px; font-weight: 600; color: #16a34a; }' +
@@ -127,10 +302,11 @@
       host.innerHTML =
         '<div class="print-host__bar">' +
           '<div class="print-host__actions" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">' +
-            '<button type="button" class="btn btn--primary" data-tax-action="print">Печать / Сохранить в PDF</button>' +
+            '<button type="button" class="btn btn--primary" data-tax-action="pdf">Скачать PDF</button>' +
+            '<button type="button" class="btn btn--secondary" data-tax-action="print">Печать</button>' +
             '<button type="button" class="btn btn--secondary" data-tax-action="close">Закрыть</button>' +
           '</div>' +
-          '<span class="print-host__hint">В диалоге печати выберите «Сохранить как PDF».</span>' +
+          '<span class="print-host__hint" data-tax-status>PDF сохраняется файлом — работает в приложении ВКонтакте.</span>' +
         '</div>' +
         '<div class="print-host__paper" style="background:#FFFFFF !important;color:#0F172A !important;">' +
           innerBody +
@@ -154,10 +330,30 @@
         if (e.target === host) close();
       });
 
+      var statusEl = host.querySelector('[data-tax-status]');
+      var pdfBtn = host.querySelector('[data-tax-action="pdf"]');
+      if (pdfBtn) {
+        pdfBtn.addEventListener('click', function () {
+          if (pdfBtn.disabled) { return; }
+          pdfBtn.disabled = true;
+          generateTaxPdf(year).then(function (fileName) {
+            if (statusEl) { statusEl.textContent = 'Файл сохранён: ' + fileName; }
+            if (window.VK && window.VK.notify) {
+              window.VK.notify('Файл сохранён: ' + fileName, 'success');
+            }
+          }).catch(function (err) {
+            if (statusEl) { statusEl.textContent = 'Не удалось сохранить PDF: ' + (err && err.message || err); }
+            if (window.VK && window.VK.notify) { window.VK.notify('Не удалось сохранить PDF', 'error'); }
+          }).then(function () { pdfBtn.disabled = false; });
+        });
+      }
+
       var printBtn = host.querySelector('[data-tax-action="print"]');
       if (printBtn) {
         printBtn.addEventListener('click', function () {
-          try { window.print(); } catch (e) {}
+          try { window.print(); } catch (e) {
+            if (window.VK && window.VK.notify) { window.VK.notify('Печать недоступна — скачайте PDF', 'error'); }
+          }
         });
       }
 
@@ -170,6 +366,7 @@
 
   window.TaxDeduction = {
     generateHtml: generateTaxReportHtml,
+    generatePdf: generateTaxPdf,
     openReport: openTaxReport
   };
 })();

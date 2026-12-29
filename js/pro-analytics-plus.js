@@ -63,6 +63,9 @@
     });
 
     meters.forEach(function (m) {
+      // Баги 7732568/7732218: имя счётчика может прийти в поле name, а не
+      // title — раньше в рекомендации попадал литерал «undefined».
+      var meterName = String(m.name || m.title || 'Счётчик').trim() || 'Счётчик';
       var list = readingsByMeter[String(m.id)] || [];
       list.sort(function (a, b) { return a.date < b.date ? -1 : 1; });
 
@@ -77,14 +80,14 @@
             score -= 15;
             insights.push({
               type: 'warning',
-              title: 'Повышенный расход воды (' + m.title + ')',
+              title: 'Повышенный расход воды (' + meterName + ')',
               desc: 'Расход ' + diff.toFixed(1) + ' м³ превышает норму. Проверьте сантехнику и бачок унитаза на скрытые утечки.',
               saving: 'до 1 800 ₽/мес'
             });
           } else {
             insights.push({
               type: 'ok',
-              title: m.title + ': оптимальный расход',
+              title: meterName + ': оптимальный расход',
               desc: 'Текущий расход ' + diff.toFixed(1) + ' м³ находится в пределах энергоэффективной нормы.',
               saving: 'в норме'
             });
@@ -104,7 +107,7 @@
           } else {
             insights.push({
               type: 'tip',
-              title: 'Энергосбережение (' + m.title + ')',
+              title: 'Энергосбережение (' + meterName + ')',
               desc: 'Использование LED-освещения сохраняет до 70% электроэнергии на освещении.',
               saving: 'до 1 200 ₽/год'
             });
@@ -113,7 +116,7 @@
       } else {
         insights.push({
           type: 'tip',
-          title: 'Контроль ' + m.title,
+          title: 'Контроль ' + meterName,
           desc: 'Внесите показания за второй месяц, чтобы включился автоматический расчёт динамики.',
           saving: 'расчёт активен'
         });
