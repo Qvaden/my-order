@@ -392,7 +392,7 @@
 
     return '' +
     '<article class="card payment-card" data-id="' + p.id + '" tabindex="0" role="button" ' +
-      'aria-label="Платёж «' + esc(p.title) + '», ' + formatMoney(p.amount) + '. Нажми для изменения.">' +
+      'aria-label="Платёж «' + esc(p.title) + '», ' + formatMoney(p.amount) + '. Нажмите для изменения.">' +
 
       '<div class="payment-card__top">' +
         '<div class="payment-card__info">' +
@@ -418,7 +418,7 @@
       '<div class="payment-card__actions">' +
         '<button type="button" class="status-toggle' + (paid ? ' status-toggle--paid' : '') + '" ' +
           'data-action="toggle-status" data-id="' + p.id + '" ' +
-          'aria-label="Статус: ' + STATUS_LABELS[p.status] + '. Нажми, чтобы изменить.">' +
+          'aria-label="Статус: ' + STATUS_LABELS[p.status] + '. Нажмите, чтобы изменить.">' +
           '<span class="status-toggle__dot"></span>' + STATUS_LABELS[p.status] +
         '</button>' +
         (canPrintReceipt()
@@ -463,7 +463,7 @@
     return '<section class="empty-state">' +
       '<div class="empty-state__icon" aria-hidden="true">💳</div>' +
       '<h2 class="empty-state__title">Пока нет платежей</h2>' +
-      '<p class="empty-state__text">Добавь первый платёж — учёт поможет не пропустить срок оплаты.</p>' +
+      '<p class="empty-state__text">Добавьте первый платёж — учёт поможет не пропустить срок оплаты.</p>' +
       '<button type="button" class="btn btn--primary" data-action="add">Добавить платёж</button>' +
       '</section>';
   }
@@ -834,7 +834,7 @@
     var status = card.querySelector('#f-paid').checked ? 'paid' : 'pending';
 
     if (!title) {
-      fail('title', 'Укажи название платежа');
+      fail('title', 'Укажите название платежа');
     } else if (title.length > 100) {
       fail('title', 'Не длиннее 100 символов');
     }
@@ -848,7 +848,7 @@
     var MAX_KOPECKS = 100000000000; // 1 млрд ₽ — разумный верхний предел
 
     if (!cleanedAmount) {
-      fail('amount', 'Укажи сумму');
+      fail('amount', 'Укажите сумму');
     } else if (/^[-−]/.test(cleanedAmount)) {
       fail('amount', 'Сумма не может быть отрицательной');
     } else if (!/^\d+[.,]?\d*$/.test(cleanedAmount)) {
@@ -868,13 +868,13 @@
     }
 
     if (!date) {
-      fail('date', 'Выбери дату оплаты');
+      fail('date', 'Выберите дату оплаты');
     } else if (isNaN(new Date(date).getTime())) {
       fail('date', 'Некорректная дата');
     }
 
     if (!category) {
-      fail('category', 'Выбери категорию');
+      fail('category', 'Выберите категорию');
     }
 
     if (!ok) {

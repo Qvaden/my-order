@@ -409,7 +409,7 @@
     return '<section class="empty-state">' +
       '<div class="empty-state__icon" aria-hidden="true">\uD83D\uDCC4</div>' +
       '<h2 class="empty-state__title">Пока нет документов</h2>' +
-      '<p class="empty-state__text">Добавь паспорт, страховку или договор — приложение напомнит, когда подходит срок.</p>' +
+      '<p class="empty-state__text">Добавьте паспорт, страховку или договор — приложение напомнит, когда подходит срок.</p>' +
       '<button type="button" class="btn btn--primary" data-doc-action="add">Добавить документ</button>' +
       '</section>';
   }
@@ -525,7 +525,7 @@
 
     return '' +
     '<article class="card document-card" data-id="' + doc.id + '" tabindex="0" role="button" ' +
-      'aria-label="' + esc(doc.name) + '. ' + esc(status.text) + '. Нажми, чтобы открыть.">' +
+      'aria-label="' + esc(doc.name) + '. ' + esc(status.text) + '. Нажмите, чтобы открыть.">' +
 
       '<div class="document-card__top">' +
         '<div class="document-card__info" style="min-width: 0;">' +
@@ -820,6 +820,32 @@
 
     ['name', 'issuedDate', 'expiryDate'].forEach(function (n) {
       var input = card.querySelector('[name="' + n + '"]');
+      if (n === 'issuedDate' || n === 'expiryDate') {
+        // Баг 7731918: нативный input[type=date] при некорректном вводе
+        // отдаёт пустой value и badInput=true. Запоминаем введённые символы,
+        // чтобы показать в ошибке именно то, что набрал пользователь.
+        input.addEventListener('focus', function () {
+          input.setAttribute('data-raw', '');
+        });
+        input.addEventListener('keydown', function (ev) {
+          var key = ev.key;
+          if (key && key.length === 1 && /[0-9.,\/-]/.test(key)) {
+            var typed = String(input.getAttribute('data-raw') || '') + key;
+            input.setAttribute('data-raw', typed.slice(0, 24));
+          } else if (key === 'Backspace') {
+            var prev = String(input.getAttribute('data-raw') || '');
+            input.setAttribute('data-raw', prev.slice(0, -1));
+          }
+        });
+        input.addEventListener('input', function () {
+          // Не очищаем data-raw во время посимвольного ввода: браузер шлёт
+          // input на каждом сегменте даты, а показать в ошибке нужно всю
+          // набранную строку целиком (7731918).
+          if (input.validity && input.validity.badInput === false && input.value === '') {
+            input.setAttribute('data-raw', '');
+          }
+        });
+      }
       input.addEventListener('input', function () { clearError(n); });
       input.addEventListener('change', function () { clearError(n); });
     });
@@ -862,12 +888,12 @@
     var expiryInput = card.querySelector('[name="expiryDate"]');
     var issuedDate = issuedInput.value;
     var expiryDate = expiryInput.value;
-    var issuedRaw = issuedDate || (issuedInput.validity && issuedInput.validity.badInput ? String(issuedInput.getAttribute('data-raw') || '') : '');
-    var expiryRaw = expiryDate || (expiryInput.validity && expiryInput.validity.badInput ? String(expiryInput.getAttribute('data-raw') || '') : '');
+    var issuedRaw = String(issuedInput.getAttribute('data-raw') || '') || issuedDate;
+    var expiryRaw = String(expiryInput.getAttribute('data-raw') || '') || expiryDate;
     var reminderDays = Number(card.querySelector('[name="reminderDays"]').value);
 
     if (!name) {
-      fail('name', 'Укажи название документа');
+      fail('name', 'Укажите название документа');
     } else if (name.length > 100) {
       fail('name', 'Не длиннее 100 символов');
     }

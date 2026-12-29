@@ -380,7 +380,7 @@
       console.error('[App] Не удалось построить сводку главной:', err);
       var box = document.querySelector('.home-summary-grid');
       if (box) {
-        box.innerHTML = '<p class="home-summary__error">Сводка недоступна. Обнови страницу.</p>';
+        box.innerHTML = '<p class="home-summary__error">Сводка недоступна. Обновите страницу.</p>';
       }
     });
   }
@@ -494,7 +494,7 @@
       {
         key: 'docs', cls: 'home-summary--docs',
         label: 'Документов истекает', value: s.expiringCount, unit: 'шт.',
-        hint: s.expiringCount > 0 ? 'Проверь сроки' : 'Сроки в порядке'
+        hint: s.expiringCount > 0 ? 'Проверьте сроки' : 'Сроки в порядке'
       },
       {
         key: 'meters', cls: 'home-summary--meters',
@@ -907,15 +907,12 @@
    */
   function transitionContent(paint) {
     var token = ++transitionSeq;
-    appEl.classList.add('page-exit');
-
-    setTimeout(function () {
-      // Пока ждали 250 мс, мог начаться более свежий переход — этот отменяем,
-      // иначе два setTimeout рисуют вразнобой и победит старый раздел
-      if (token !== transitionSeq) { return; }
-      paint();
-      appEl.classList.remove('page-exit');
-    }, 250);
+    // Баг 7731914: раньше раздел на 250 мс исчезал в opacity:0 и затем
+    // появлялся заново — на переходе в статистику это выглядело мерцанием.
+    // Рисуем новый экран сразу; токен оставляем на случай асинхронных paint.
+    if (token !== transitionSeq) { return; }
+    paint();
+    appEl.classList.remove('page-exit');
   }
 
   /**
@@ -1154,6 +1151,56 @@
      ================================================================ */
 
   /**
+   * Баг 7731951: на мобильных виртуальная клавиатура перекрывала поля PIN.
+   * При фокусе на поле прокручиваем его в центр, а по visualViewport
+   * вычисляем высоту клавиатуры и поднимаем модалки/оверлей PIN.
+   */
+  function bindKeyboardAvoidance() {
+    function isPinField(el) {
+      if (!el || !el.matches) { return false; }
+      return el.matches('.backup-pin__real-input, .pin-input, [data-backup-input^="pin"]');
+    }
+    function reveal(el) {
+      if (!el) { return; }
+      var target = el.classList.contains('backup-pin__real-input')
+        ? (el.closest('.backup-pin__container') || el)
+        : el;
+      window.setTimeout(function () {
+        try {
+          target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
+        } catch (e) {
+          try { target.scrollIntoView(); } catch (e2) {}
+        }
+      }, 260);
+    }
+    document.addEventListener('focusin', function (e) {
+      var t = e.target;
+      if (!t || !t.matches) { return; }
+      if (t.matches('input, textarea, select') &&
+          (isPinField(t) || (t.closest && t.closest('.modal-content, .onboarding-card')))) {
+        reveal(t);
+      }
+    });
+    function syncViewport() {
+      var vv = window.visualViewport;
+      var visibleH = vv ? vv.height : window.innerHeight;
+      var offsetTop = vv ? vv.offsetTop : 0;
+      var keyboard = Math.max(0, window.innerHeight - visibleH - offsetTop);
+      document.documentElement.style.setProperty('--keyboard-inset', Math.round(keyboard) + 'px');
+      var active = document.activeElement;
+      if (keyboard > 80 && active && active.matches &&
+          (isPinField(active) || (active.closest && active.closest('.modal-content')))) {
+        reveal(active);
+      }
+    }
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', syncViewport);
+      window.visualViewport.addEventListener('scroll', syncViewport);
+    }
+    window.addEventListener('resize', syncViewport);
+  }
+
+  /**
    * Инициализирует приложение:
    *   1. Показывает скелетон-загрузку
    *   2. Запускает DB.init()
@@ -1175,6 +1222,7 @@
 
     // Этап 10: интеграция с ВКонтакте и офлайн-режим
     bindVkEvents();
+    bindKeyboardAvoidance();
     registerServiceWorker();
 
     // Этап 12.5: после покупки/истечения PRO перерисовываем разделы

@@ -334,7 +334,9 @@ a {
 }
 
 .btn:hover {
-  transform: translateY(-1px);
+  /* Баг 7731863: не сдвигаем кнопку под курсором, иначе на границе
+     она «убегает» и hover срабатывает повторно — получается мерцание */
+  transform: none;
 }
 
 .btn:active {
@@ -3505,6 +3507,7 @@ button.btn--icon:active {
   align-items: center;
   justify-content: center;
   padding: var(--space-4);
+  padding-bottom: calc(var(--space-4) + var(--keyboard-inset, 0px));
   background: var(--color-background);
   opacity: 1;
   transition: opacity var(--duration-normal) var(--easing-standard);
@@ -4950,7 +4953,7 @@ body {
 }
 
 .btn--primary:hover {
-  transform: translateY(-2px);
+  transform: none;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.38),
     var(--shadow-primary-hover);
@@ -7866,19 +7869,38 @@ body.modal-open {
 }
 
 /* 7731825: длинные названия в карточках гарантий не выходят за экран */
-.warranty-card,
-.warranty-vault-item,
-.warranty-item {
+.warranty-item-card,
+.warranty-vault-card,
+.warranty-item-card__title,
+.warranty-item-card__meta,
+.warranty-item-card__location,
+.warranty-vault-card__title,
+.warranty-vault-card__sub,
+.sub-inspector-card__title,
+.document-card,
+.document-card__title,
+.meter-card,
+.meter-card__title,
+.payment-card,
+.payment-card__title,
+.task-card,
+.task-card__title {
   min-width: 0;
+  max-width: 100%;
   overflow-wrap: anywhere;
   word-break: break-word;
 }
-.warranty-card *,
-.warranty-vault-item * {
+.warranty-item-card > *,
+.warranty-item-card__top > *,
+.warranty-vault-card__header > * {
   min-width: 0;
+  max-width: 100%;
 }
 
-/* 7731835: плитки статистики не накладываются при скролле */
+/* 7731835: плитки статистики не накладываются при скролле.
+   На iOS grid-ячейки с aspect-ratio:1 схлопывались по высоте, и содержимое
+   (день + сумма) вылезало поверх соседних блоков. Задаём высоту через
+   min-height и не даём контенту выходить за пределы ячейки. */
 .stats-grid,
 .stats-cards {
   position: relative;
@@ -7888,6 +7910,54 @@ body.modal-open {
 .stats-cards > * {
   position: relative;
   z-index: 1;
+}
+.cashflow-grid {
+  position: relative;
+  z-index: 0;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  overflow: hidden;
+  box-sizing: border-box;
+  max-width: 100%;
+}
+.cashflow-cell {
+  aspect-ratio: auto;
+  min-width: 0;
+  min-height: 44px;
+  padding: 2px;
+  overflow: hidden;
+  position: relative;
+  z-index: 1;
+  box-sizing: border-box;
+}
+.cashflow-cell-day,
+.cashflow-cell-sum {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 7731857: быстрый ввод не выходит за экран на узких устройствах */
+.quick-add-box {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.quick-add-box__input {
+  flex: 1 1 0;
+  min-width: 0;
+  width: 0;
+}
+.quick-add-box__btn,
+.quick-add-box__voice,
+.quick-add-box__icon {
+  flex-shrink: 0;
+}
+.quick-add-box__btn {
+  padding-left: 12px;
+  padding-right: 12px;
+  white-space: nowrap;
 }
 
 /* 7731877 / 7731845: описание дела не растягивает модалку бесконечно */
@@ -7918,4 +7988,54 @@ body.modal-open {
 .print-host__paper {
   max-width: min(210mm, 100%);
   box-sizing: border-box;
+}
+
+/* 7731857: таббар и пункты меню не выходят за ширину экрана */
+.nav-bottom {
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.nav-bottom__item {
+  flex: 1 1 0;
+  min-width: 0;
+  padding-left: 4px;
+  padding-right: 4px;
+}
+.nav-bottom__item span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 420px) {
+  .nav-bottom__item {
+    padding-left: 2px;
+    padding-right: 2px;
+    gap: 2px;
+  }
+  .nav-bottom__item span {
+    font-size: 11px;
+    letter-spacing: -0.01em;
+  }
+  .nav-bottom__icon {
+    width: 24px;
+    height: 24px;
+  }
+}
+
+/* 7731957: поле PIN в оверлее крупное, как и в модалке */
+.pin-card .pin-input {
+  width: min(100%, 220px);
+  min-height: 52px;
+  padding: var(--space-3);
+  font-size: var(--fs-2xl);
+  letter-spacing: 0.35em;
+  text-indent: 0.35em;
+}
+
+/* 7731951: клавиатура не перекрывает поля ввода в модалках */
+.modal-overlay {
+  padding-bottom: calc(var(--space-4) + var(--keyboard-inset, 0px));
+}
+html {
+  --keyboard-inset: 0px;
 }

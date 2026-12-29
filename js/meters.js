@@ -397,7 +397,7 @@
     return '<section class="empty-state">' +
       '<div class="empty-state__icon" aria-hidden="true">⏱️</div>' +
       '<h2 class="empty-state__title">Пока нет счётчиков</h2>' +
-      '<p class="empty-state__text">Добавь первый счётчик — например холодную воду — и передавай показания вовремя.</p>' +
+      '<p class="empty-state__text">Добавьте первый счётчик — например, холодную воду — и передавайте показания вовремя.</p>' +
       '<button type="button" class="btn btn--primary" data-action="add-meter">Добавить счётчик</button>' +
       '</section>';
   }
@@ -468,7 +468,7 @@
 
     return '' +
     '<article class="card meter-card" data-id="' + meter.id + '" tabindex="0" role="button" ' +
-      'aria-label="Счётчик «' + esc(meter.name) + '», ' + currentDisplay + '. Нажми, чтобы добавить показание.">' +
+      'aria-label="Счётчик «' + esc(meter.name) + '», ' + currentDisplay + '. Нажмите, чтобы добавить показание.">' +
 
       '<div class="meter-card__top">' +
         '<div class="meter-card__info">' +
@@ -758,12 +758,12 @@
     var rawInitial = card.querySelector('[name="initial"]').value.trim();
 
     if (!name) {
-      fail('name', 'Укажи название счётчика');
+      fail('name', 'Укажите название счётчика');
     } else if (name.length > 100) {
       fail('name', 'Не длиннее 100 символов');
     }
 
-    if (!typeConfig(type)) { fail('type', 'Выбери тип счётчика'); }
+    if (!typeConfig(type)) { fail('type', 'Выберите тип счётчика'); }
 
     // Начальное показание: optional, default 0, >= 0, ≤ 1 знака
     var initial = 0;
@@ -916,7 +916,7 @@
         if (isAnomalous(cons, readings, meter.initialValue)) {
           previewBox.textContent = 'Расход ' + formatConsumption(cons, unit) +
             ' — аномально много (средний ' + formatReading(Math.round((avg || 0) * 10) / 10, unit) +
-            '). Проверь, верно ли переписано.';
+            '). Проверьте, верно ли переписано.';
           previewBox.classList.add('warning-text');
         } else {
           previewBox.textContent = 'Расход за период: ' + formatConsumption(cons, unit);
@@ -981,7 +981,7 @@
 
     var value = parseDecimal(rawValue);
     if (!rawValue) {
-      fail('value', 'Введи текущее показание');
+      fail('value', 'Введите текущее показание');
     } else if (value === null) {
       fail('value', 'Число, не больше одного знака после запятой');
     } else if (value < 0) {
@@ -991,7 +991,7 @@
     }
 
     if (!date) {
-      fail('date', 'Выбери дату показания');
+      fail('date', 'Выберите дату показания');
     } else if (isNaN(new Date(date).getTime())) {
       fail('date', 'Некорректная дата');
     } else if (ok) {

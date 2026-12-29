@@ -514,6 +514,35 @@
   }
 
   /* ================================================================
+     6.4 СКАЧИВАНИЕ ФАЙЛОВ
+     ================================================================ */
+
+  /**
+   * Скачивание файла через нативный VK Bridge (баг 7731942: на Android
+   * обычный <a download> с blob: молча ничего не сохранял).
+   * В браузере возвращает false — вызывающий код использует <a download>.
+   * @param {string} url
+   * @param {string} filename
+   * @returns {Promise<boolean>}
+   */
+  function downloadFile(url, filename) {
+    if (!isVK() || !bridge || typeof bridge.send !== 'function') {
+      return Promise.resolve(false);
+    }
+    return Promise.resolve()
+      .then(function () {
+        return bridge.send('VKWebAppDownloadFile', {
+          url: String(url),
+          filename: String(filename)
+        });
+      })
+      .then(function (res) {
+        return Boolean(res && (res.result === undefined || res.result));
+      })
+      .catch(function () { return false; });
+  }
+
+  /* ================================================================
      7. ИНИЦИАЛИЗАЦИЯ
      ================================================================ */
 
@@ -639,6 +668,8 @@
     notify: notify,
     /** @returns {Promise<boolean>} */
     copyText: copyText,
+    /** @returns {Promise<boolean>} скачивание файла через VK Bridge */
+    downloadFile: downloadFile,
     /**
      * Тактильный отклик через VK Bridge или Web Vibration API.
      * @param {'impact'|'notification'|'selection'} [type='impact']

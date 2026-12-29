@@ -287,21 +287,48 @@
         var iso = now.getFullYear() + '-' +
           String(now.getMonth() + 1).padStart(2, '0') + '-' +
           String(now.getDate()).padStart(2, '0');
+        var filename = 'my_order_backup_' + iso + '.json';
 
-        var a = document.createElement('a');
-        a.href = url;
-        a.download = 'my_order_backup_' + iso + '.json';
-        a.style.display = 'none';
-        document.body.appendChild(a);
+        function revokeLater() {
+          setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+        }
 
-        a.click();
+        function anchorFallback() {
+          var a = document.createElement('a');
+          a.href = url;
+          a.download = filename;
+          a.style.display = 'none';
+          document.body.appendChild(a);
+          a.click();
+          setTimeout(function () {
+            if (a.parentNode) a.parentNode.removeChild(a);
+            revokeLater();
+          }, 300);
+          resolve(filename);
+        }
 
-        setTimeout(function () {
-          if (a.parentNode) a.parentNode.removeChild(a);
-          URL.revokeObjectURL(url);
-        }, 1500);
+        // Баг 7731942: в мобильном VK обычная ссылка blob: не скачивалась,
+        // хотя статус «Скачано» уже показывался. Используем нативный мост.
+        if (window.VK && typeof window.VK.downloadFile === 'function' &&
+            typeof window.VK.isVK === 'function' && window.VK.isVK()) {
+          var dataUrl = null;
+          try {
+            dataUrl = 'data:application/json;base64,' +
+              btoa(unescape(encodeURIComponent(json)));
+          } catch (e) { dataUrl = null; }
 
-        resolve(a.download);
+          window.VK.downloadFile(url, filename).then(function (ok) {
+            if (ok) { revokeLater(); resolve(filename); return; }
+            if (!dataUrl) { anchorFallback(); return; }
+            window.VK.downloadFile(dataUrl, filename).then(function (ok2) {
+              if (ok2) { revokeLater(); resolve(filename); }
+              else { anchorFallback(); }
+            });
+          });
+          return;
+        }
+
+        anchorFallback();
       } catch (err) {
         resolve(null);
       }
