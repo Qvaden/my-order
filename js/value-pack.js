@@ -39,6 +39,9 @@
     hot: 272.50,        // Горячая вода, ₽/м³
     electricity: 6.15,  // Электричество, ₽/кВт·ч
     gas: 8.50,          // Газ, ₽/м³
+    heating: 2500.00,   // Теплоснабжение, ₽/Гкал
+    sewage: 35.00,      // Водоотведение, ₽/м³
+    garbage: 150.00,    // Вывоз мусора, ₽/чел.
     other: 1.00         // Другое, ₽/ед.
   };
 
@@ -47,6 +50,9 @@
     { key: 'hot',         label: 'Горячая вода',  unit: 'м³',    icon: '♨️' },
     { key: 'electricity', label: 'Электричество', unit: 'кВт·ч', icon: '⚡' },
     { key: 'gas',         label: 'Газ',           unit: 'м³',    icon: '🔥' },
+    { key: 'heating',     label: 'Теплоснабжение', unit: 'Гкал', icon: '🏠' },
+    { key: 'sewage',      label: 'Водоотведение', unit: 'м³',    icon: '🚿' },
+    { key: 'garbage',     label: 'Вывоз мусора',  unit: 'чел.',  icon: '🗑️' },
     { key: 'other',       label: 'Другое',        unit: 'ед.',   icon: '⚙️' }
   ];
 

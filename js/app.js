@@ -1177,12 +1177,24 @@
         }
       }, 260);
     }
+    function keyboardOpen() {
+      var vv = window.visualViewport;
+      if (!vv) { return false; }
+      return (window.innerHeight - vv.height - vv.offsetTop) > 80;
+    }
+    function coarsePointer() {
+      try {
+        return Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+      } catch (err) { return false; }
+    }
     document.addEventListener('focusin', function (e) {
       var t = e.target;
       if (!t || !t.matches) { return; }
       if (t.matches('input, textarea, select') &&
           (isPinField(t) || (t.closest && t.closest('.modal-content, .onboarding-card')))) {
-        reveal(t);
+        // 7733363: на десктопе scrollIntoView из-под модалки дёргал
+        // системный скролл. Прокручиваем только при реальной клавиатуре.
+        if (coarsePointer() || keyboardOpen()) { reveal(t); }
       }
     });
     function syncViewport() {
@@ -1202,6 +1214,22 @@
       window.visualViewport.addEventListener('scroll', syncViewport);
     }
     window.addEventListener('resize', syncViewport);
+  }
+
+  /**
+   * 7733375: колесо мыши прокручивает строку фильтров по горизонтали.
+   * На Windows без тачпада иначе до скрытых чипов не добраться.
+   */
+  function bindFilterRowWheel() {
+    document.addEventListener('wheel', function (e) {
+      if (!e.target || !e.target.closest) { return; }
+      var row = e.target.closest('.filter-row');
+      if (!row || row.scrollWidth <= row.clientWidth + 1) { return; }
+      var delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      if (!delta) { return; }
+      row.scrollLeft += delta;
+      e.preventDefault();
+    }, { passive: false });
   }
 
   /**
@@ -1227,6 +1255,7 @@
     // Этап 10: интеграция с ВКонтакте и офлайн-режим
     bindVkEvents();
     bindKeyboardAvoidance();
+    bindFilterRowWheel();
     registerServiceWorker();
 
     // Этап 12.5: после покупки/истечения PRO перерисовываем разделы

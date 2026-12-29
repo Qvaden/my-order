@@ -761,6 +761,7 @@ a {
   max-height: calc(100dvh - var(--space-8));
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior: contain;
   background: var(--color-surface);
   border-radius: var(--radius-lg);
   padding: var(--space-5);
@@ -1164,20 +1165,37 @@ body.modal-open {
   border-radius: var(--radius-full);
 }
 
-/* Строка фильтров: горизонтальная прокрутка без видимого скроллбара */
+/* Строка фильтров: горизонтальная прокрутка; скроллбар видимый и
+   тонкий, чтобы на Windows с мышью до скрытых чипов можно было добраться
+   (отчёт 7733375), плюс колесо мыши листает строку в app.js. */
 .filter-row {
   display: flex;
   align-items: center;
   gap: var(--space-2);
   margin-bottom: var(--space-4);
   overflow-x: auto;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-  padding-bottom: var(--space-1);
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-border) transparent;
+  padding-bottom: var(--space-2);
 }
 
 .filter-row::-webkit-scrollbar {
-  display: none;
+  height: 6px;
+}
+
+.filter-row::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.filter-row::-webkit-scrollbar-thumb {
+  background: var(--color-border);
+  border-radius: var(--radius-full);
+}
+
+.filter-row > * {
+  flex: 0 0 auto;
 }
 
 /* ---- 6h. Meter card ---- */

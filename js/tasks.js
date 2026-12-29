@@ -557,7 +557,9 @@
     (window.SmartRadar ? window.SmartRadar.barHtml() : '') +
     urgentBannersHtml() +
     (tasks.length > 0 ? '<div class="filter-row mb-3">' + chips + scopeChips + '</div>' : '') +
-    (activeFilter === 'archived' ? '<button type="button" class="btn btn--ghost" style="margin-bottom:var(--space-3);" data-task-action="clear-archive">&#x267B; Очистить архив</button>' : '') +
+    (activeFilter === 'archived' && tasks.some(function (t) { return t.completed; })
+      ? '<button type="button" class="btn btn--ghost" style="margin-bottom:var(--space-3);" data-task-action="clear-archive">&#x267B; Очистить архив</button>'
+      : '') +
     body;
 
     if (window.SmartRadar && window.SmartRadar.bindBarEvents) {
@@ -1203,6 +1205,13 @@
     var count = 0;
     for (var i = 0; i < tasks.length; i++) {
       if (tasks[i].completed) count++;
+    }
+    // 7733376: в пустом архиве нечего подтверждать и удалять.
+    if (count === 0) {
+      if (window.VK && typeof window.VK.notify === 'function') {
+        window.VK.notify('Архив пуст', 'info');
+      }
+      return;
     }
 
     var html = '<h2 class="modal-content__title">Очистить архив?</h2>' +

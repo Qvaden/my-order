@@ -45,7 +45,7 @@
  * в VK Storage (js/app.js, js/vk-integration.js), шеринг ведёт на
  * vk.com/app<id> вместо внешнего сайта.
  */
-var CACHE_NAME = 'myorder-v12-42';
+var CACHE_NAME = 'myorder-v12-43';
 
 /**
  * Core-файлы, обязательные для офлайн-работы.

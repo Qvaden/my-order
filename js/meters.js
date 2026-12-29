@@ -34,6 +34,10 @@
     { type: 'hot',         label: 'Горячая вода',  bg: '#FEE2E2', fg: '#B91C1C', unit: 'м³' },
     { type: 'electricity', label: 'Электричество', bg: '#FEF9C3', fg: '#A16207', unit: 'кВт·ч' },
     { type: 'gas',         label: 'Газ',           bg: '#FFEDD5', fg: '#C2410C', unit: 'м³' },
+    // 7733373: у каждой услуги из «Другое» — свой тип и свой тариф.
+    { type: 'heating',     label: 'Теплоснабжение', bg: '#FFE4E6', fg: '#BE123C', unit: 'Гкал' },
+    { type: 'sewage',      label: 'Водоотведение', bg: '#E0F2FE', fg: '#0369A1', unit: 'м³' },
+    { type: 'garbage',     label: 'Вывоз мусора',  bg: '#F3F4F6', fg: '#4B5563', unit: 'чел.' },
     { type: 'other',       label: 'Другое',        bg: '#E2E8F0', fg: '#475569', unit: '' }
   ];
 
@@ -766,7 +770,10 @@
     });
 
     setTimeout(function () {
-      card.querySelector('#f-name').focus();
+      // 7733363: автофокус не должен прокручивать форму/системный скролл.
+      var nameInput = card.querySelector('#f-name');
+      if (!nameInput) { return; }
+      try { nameInput.focus({ preventScroll: true }); } catch (err) { nameInput.focus(); }
     }, 260);
   }
 
