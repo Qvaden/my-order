@@ -47,7 +47,9 @@ try {
     return Boolean(document.querySelector('[data-action="gost-qr"]'));
   });
 
-  check('15.1.1 Free: кнопка ГОСТ QR не отображается в списке платежей', !freeHasGostBtn, { freeHasGostBtn });
+  // С v30 (73894ea) платный PRO UI удалён для модерации VK: КПК и все
+  // инструменты бесплатны, поэтому кнопка ГОСТ QR доступна всегда.
+  check('15.1.1 ГОСТ QR доступен без платного тарифа (v30)', freeHasGostBtn, { freeHasGostBtn });
 
   /* -------------------------------------------------------------
      2. PRO TIER: Появление ГОСТ QR кнопки и формирование валидного QR
@@ -68,8 +70,18 @@ try {
   });
   check('15.2.1 PRO: кнопка банковского QR ГОСТ доступна', proHasGostBtn, { proHasGostBtn });
 
-  // Проверка генерации строки стандарта ГОСТ Р 56042-2014
+  // Проверка генерации строки стандарта ГОСТ Р 56042-2014.
+  // С v32 фейковые реквизиты удалены: пользователь вводит свои один раз.
   const gostPayload = await page.evaluate(() => {
+    window.GostQr.saveRequisites({
+      name: 'Тестовая УК',
+      personalAcc: '40702810100000012345',
+      bankName: 'Тестовый Банк',
+      bic: '044525225',
+      correspAcc: '30101810400000000225',
+      payeeInn: '7701234567',
+      kpp: '770101001'
+    });
     const p = { id: 42, title: 'Квартплата ЖКХ', amount: 450000 };
     return window.GostQr ? window.GostQr.buildGostPayload(p) : null;
   });

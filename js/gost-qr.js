@@ -14,6 +14,7 @@
   'use strict';
 
   var STORAGE_KEY = 'myorder_default_bank_requisites';
+  var PER_PAYMENT_KEY = 'myorder_payment_bank_requisites';
 
   function hasValidRequisites(req) {
     return Boolean(
@@ -39,8 +40,41 @@
     return null;
   }
 
-  function saveRequisites(req) {
+  function getPerPaymentMap() {
     try {
+      var raw = localStorage.getItem(PER_PAYMENT_KEY);
+      if (raw) {
+        var parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed;
+        }
+      }
+    } catch (e) { /* ignore */ }
+    return {};
+  }
+
+  /**
+   * Реквизиты конкретного платежа. Если для него ещё не сохраняли
+   * собственные — возвращаются общие реквизиты (обратная совместимость).
+   * Баг 7731979: изменения QR одного платежа не должны менять другой.
+   */
+  function getRequisitesForPayment(paymentId) {
+    if (paymentId !== undefined && paymentId !== null && paymentId !== '') {
+      var map = getPerPaymentMap();
+      var own = map[String(paymentId)];
+      if (own && typeof own === 'object') { return own; }
+    }
+    return getSavedRequisites();
+  }
+
+  function saveRequisites(req, paymentId) {
+    try {
+      if (paymentId !== undefined && paymentId !== null && paymentId !== '') {
+        var map = getPerPaymentMap();
+        map[String(paymentId)] = req;
+        localStorage.setItem(PER_PAYMENT_KEY, JSON.stringify(map));
+        return true;
+      }
       localStorage.setItem(STORAGE_KEY, JSON.stringify(req));
       return true;
     } catch (e) {
@@ -64,7 +98,7 @@
    * @returns {string}
    */
   function buildGostPayload(payment, customReq) {
-    var req = customReq || getSavedRequisites();
+    var req = customReq || getRequisitesForPayment(payment && payment.id);
     if (!hasValidRequisites(req)) {
       return '';
     }
@@ -164,7 +198,7 @@
     }
 
     function renderQrView() {
-      var req = getSavedRequisites();
+      var req = getRequisitesForPayment(payment && payment.id);
       if (!hasValidRequisites(req)) {
         content.innerHTML = requisitesFormHtml(req);
         return Promise.resolve();
@@ -218,7 +252,7 @@
         }
         return;
       }
-      saveRequisites(req);
+      saveRequisites(req, payment && payment.id);
       renderQrView();
     });
 
@@ -229,7 +263,7 @@
         var a = act.getAttribute('data-gost-action');
         if (a === 'close') close();
         if (a === 'edit-req') {
-          content.innerHTML = requisitesFormHtml(getSavedRequisites());
+          content.innerHTML = requisitesFormHtml(getRequisitesForPayment(payment && payment.id));
         }
         if (a === 'mark-paid') {
           if (window.Payments && typeof window.Payments.toggleStatus === 'function') {
@@ -254,6 +288,7 @@
     buildGostPayload: buildGostPayload,
     showPaymentQrModal: showPaymentQrModal,
     getSavedRequisites: getSavedRequisites,
+    getRequisitesForPayment: getRequisitesForPayment,
     hasValidRequisites: hasValidRequisites,
     saveRequisites: saveRequisites
   };

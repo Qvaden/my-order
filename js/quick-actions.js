@@ -188,7 +188,26 @@
       return;
     }
 
-    if (window.App && window.App.navigate) { window.App.navigate(section); }
+    if (window.App && window.App.navigate) {
+      var current = String(window.location.hash || '').replace(/^#/, '').split('?')[0] || 'home';
+      if (current === section) {
+        mod.openAddForm();
+        return;
+      }
+      // Навигация перерисовывает раздел и закрывает «висячие» модалки,
+      // поэтому форму открываем после hashchange, иначе её тут же уберёт.
+      var opened = false;
+      function openAfterNav() {
+        if (opened) { return; }
+        opened = true;
+        window.removeEventListener('hashchange', openAfterNav);
+        setTimeout(function () { mod.openAddForm(); }, 0);
+      }
+      window.addEventListener('hashchange', openAfterNav);
+      window.App.navigate(section);
+      setTimeout(openAfterNav, 350);
+      return;
+    }
     mod.openAddForm();
   }
 

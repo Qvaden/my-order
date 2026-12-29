@@ -772,8 +772,11 @@
    * @returns {string}
    */
   function receiptPayload(payment) {
-    if (window.GostQr && window.GostQr.hasValidRequisites && window.GostQr.hasValidRequisites(window.GostQr.getSavedRequisites())) {
-      return window.GostQr.buildGostPayload(payment);
+    var req = window.GostQr && window.GostQr.getRequisitesForPayment
+      ? window.GostQr.getRequisitesForPayment(payment && payment.id)
+      : (window.GostQr && window.GostQr.getSavedRequisites ? window.GostQr.getSavedRequisites() : null);
+    if (window.GostQr && window.GostQr.hasValidRequisites && window.GostQr.hasValidRequisites(req)) {
+      return window.GostQr.buildGostPayload(payment, req);
     }
     return '';
   }
@@ -804,7 +807,11 @@
   function receiptHtml(payment, qrSvg) {
     var amount = ((Number(payment.amount) || 0) / 100).toFixed(2).replace('.', ',');
     var paid = payment.status === 'paid';
-    var req = (window.GostQr && window.GostQr.getSavedRequisites) ? window.GostQr.getSavedRequisites() : null;
+    var req = window.GostQr
+      ? ((window.GostQr.getRequisitesForPayment)
+          ? window.GostQr.getRequisitesForPayment(payment && payment.id)
+          : (window.GostQr.getSavedRequisites ? window.GostQr.getSavedRequisites() : null))
+      : null;
     var hasReq = Boolean(window.GostQr && window.GostQr.hasValidRequisites && window.GostQr.hasValidRequisites(req));
 
     var reqSectionHtml = hasReq

@@ -97,7 +97,9 @@
     } else if (period === '3months') {
       start = new Date(now.getFullYear(), now.getMonth() - 2, 1);
     } else {
-      start = new Date(now.getFullYear() - 1, now.getMonth(), 1);
+      // Буга 7731851: ровно 12 календарных месяцев включая текущий,
+      // а не 13 месяцев (с первого числа того же месяца год назад).
+      start = new Date(now.getFullYear(), now.getMonth() - 11, 1);
     }
 
     function toISO(d) {
@@ -257,21 +259,42 @@
           return r.meterId === meter.id;
         });
 
-        // Последние 5 по дате desc, потом reverse для графика asc
-        meterReadings.sort(function (a, b) { return b.date.localeCompare(a.date); });
+        // Последние 5 по дате desc; при одинаковой дате последнее добавление
+        // (больший id) — новее (баг 7731913). Потом reverse для графика asc.
+        meterReadings.sort(function (a, b) {
+          var cmp = String(b.date || '').localeCompare(String(a.date || ''));
+          return cmp !== 0 ? cmp : (Number(b.id) || 0) - (Number(a.id) || 0);
+        });
         var last5 = meterReadings.slice(0, 5).reverse();
 
-        // Расход за период
-        var periodReadings = readings.filter(function (r) {
-          return r.meterId === meter.id && r.date >= range.start && r.date <= range.end;
+        // Расход за период: последнее показание в периоде минус показание
+        // непосредственно перед началом периода (или начальное значение).
+        // Баг 7731970: за месяц нельзя вычитать начальное показание, если
+        // перед месяцем уже было показание; за 3 месяца нужно учесть и его.
+        var periodReadings = meterReadings.filter(function (r) {
+          return r.date >= range.start && r.date <= range.end;
         });
-        periodReadings.sort(function (a, b) { return a.date.localeCompare(b.date); });
+        periodReadings.sort(function (a, b) {
+          var cmp = String(a.date || '').localeCompare(String(b.date || ''));
+          return cmp !== 0 ? cmp : (Number(a.id) || 0) - (Number(b.id) || 0);
+        });
 
         var consumption = 0;
-        if (periodReadings.length >= 2) {
-          consumption = periodReadings[periodReadings.length - 1].value - periodReadings[0].value;
-        } else if (periodReadings.length === 1) {
-          consumption = periodReadings[0].value - (meter.initialValue || 0);
+        if (periodReadings.length > 0) {
+          var lastInPeriod = periodReadings[periodReadings.length - 1];
+          var before = null;
+          for (var k = 0; k < meterReadings.length; k++) {
+            if (meterReadings[k].date < range.start) {
+              if (!before || String(meterReadings[k].date) > String(before.date) ||
+                  (meterReadings[k].date === before.date && (Number(meterReadings[k].id) || 0) > (Number(before.id) || 0))) {
+                before = meterReadings[k];
+              }
+            }
+          }
+          var baseline = before
+            ? Number(before.value)
+            : (typeof meter.initialValue === 'number' ? meter.initialValue : 0);
+          consumption = (Number(lastInPeriod.value) || 0) - baseline;
         }
 
         // Текущее значение — последние показания, если есть; иначе стартовое
@@ -750,24 +773,23 @@
       totalExpected += s.total;
     });
 
-    var average = monthsWithData > 0 ? Math.round(totalExpected / monthsWithData) : 0;
+    var totalMonths = months.length || 1;
+    var average = Math.round(totalExpected / totalMonths);
 
-    // Категорийный прогноз: среднее по месяцам, где категория встречалась.
-    // Делить на все 3 месяца было бы неверно — редкая категория (газ раз
-    // в квартал) показала бы ложное падение.
+    // Буга 7731959: категории усредняем за те же 3 месяца, включая месяцы
+    // без трат по категории, — иначе сумма категорий не сходилась с итогом.
     var categories = {};
     sums.forEach(function (s) {
       Object.keys(s.byCategory).forEach(function (cat) {
-        if (!categories[cat]) { categories[cat] = { sum: 0, months: 0 }; }
+        if (!categories[cat]) { categories[cat] = { sum: 0 }; }
         categories[cat].sum += s.byCategory[cat];
-        categories[cat].months += 1;
       });
     });
 
     var byCategory = Object.keys(categories).map(function (cat) {
       return {
         name: cat,
-        forecast: Math.round(categories[cat].sum / categories[cat].months)
+        forecast: Math.round(categories[cat].sum / totalMonths)
       };
     }).sort(function (a, b) { return b.forecast - a.forecast; });
 

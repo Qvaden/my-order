@@ -291,6 +291,15 @@
     ]).then(function (res) {
       var payments = res[0], tasks = res[1], docs = res[2], meters = res[3], readings = res[4];
 
+      // Активный объект недвижимости (баг 7731898): сводка на главной должна
+      // считаться только по текущему объекту, а не по всем сразу.
+      if (window.Properties && window.Properties.filter) {
+        payments = window.Properties.filter(payments);
+        tasks = window.Properties.filter(tasks);
+        docs = window.Properties.filter(docs);
+        meters = window.Properties.filter(meters);
+      }
+
       /* Платежи, которые ожидают оплаты */
       var pendingCount = 0, pendingSum = 0;
       for (var i = 0; i < payments.length; i++) {
@@ -308,14 +317,20 @@
         if (t.dueDate && t.dueDate <= isoToday) { todayCount++; }
       }
 
-      /* Документы: истекают или просрочены */
+      /* Документы: «истекают скоро» — тот же порог, что у списка и баннера.
+         reminderDays=0 — «не напоминать»; иначе порог документа или 30 дней.
+         Просроченные (daysLeft < 0) в этот счётчик не входят (7732030, 7732221). */
       var expiringCount = 0;
       for (var k = 0; k < docs.length; k++) {
         var d = docs[k];
         if (!d.expiryDate) { continue; }
+        var rawRem = d.reminderDays;
+        var hasRem = rawRem !== undefined && rawRem !== null && rawRem !== '' && !isNaN(Number(rawRem));
+        var threshold = hasRem ? (Number(rawRem) === 0 ? null : (Number(rawRem) > 0 ? Number(rawRem) : 30)) : 30;
+        if (threshold === null) { continue; }
         var daysLeft = Math.round((new Date(d.expiryDate + 'T00:00:00') -
           new Date(isoToday + 'T00:00:00')) / 86400000);
-        if (daysLeft <= (d.reminderDays || 30)) { expiringCount++; }
+        if (daysLeft >= 0 && daysLeft <= threshold) { expiringCount++; }
       }
 
       /* Счётчики: сколько нужно передать показания.
@@ -695,7 +710,11 @@
       var themeBtn = e.target.closest('[data-home-action="theme"]');
       if (themeBtn) {
         if (window.VK && window.VK.toggleTheme) {
-          var nextTheme = window.VK.toggleTheme();
+          // Осознанный выбор темы пользователем сохраняем (localStorage + VK Storage)
+          var wanted = window.VK.theme() === 'dark' ? 'light' : 'dark';
+          var nextTheme = window.VK.setThemeMode
+            ? window.VK.setThemeMode(wanted)
+            : window.VK.toggleTheme();
           var isDark = nextTheme === 'dark';
           themeBtn.setAttribute('title', isDark ? 'Включить светлую тему' : 'Включить тёмную тему');
           themeBtn.innerHTML = isDark

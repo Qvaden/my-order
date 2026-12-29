@@ -270,6 +270,52 @@
     return sum / (window_.length - 1);
   }
 
+  /**
+   * Соседние по хронологии показания для новой записи на дату dateIso.
+   * Новая запись того же дня считается добавленной после существующих
+   * (id больше), поэтому все равные даты попадают в «предыдущее».
+   * @returns {{prev: Object|null, next: Object|null, prevValue: number|null}}
+   */
+  function readingNeighbors(meter, readings, dateIso) {
+    var list = (readings || []).slice().sort(function (a, b) {
+      var cmp = String(a.date || '').localeCompare(String(b.date || ''));
+      return cmp !== 0 ? cmp : (Number(a.id) || 0) - (Number(b.id) || 0);
+    });
+    var prev = null;
+    var next = null;
+    for (var i = 0; i < list.length; i++) {
+      if (String(list[i].date || '') <= String(dateIso || '')) {
+        prev = list[i];
+      } else if (!next) {
+        next = list[i];
+      }
+    }
+    var prevValue = prev
+      ? Number(prev.value)
+      : (typeof meter.initialValue === 'number' ? meter.initialValue : null);
+    return { prev: prev, next: next, prevValue: prevValue };
+  }
+
+  /**
+   * Проверка монотонности с учётом даты (баг 7731856): показание за более
+   * раннюю дату не может быть больше последующего, иначе расход станет
+   * отрицательным.
+   * @returns {?string} текст ошибки или null
+   */
+  function chronologyError(meter, readings, value, dateIso) {
+    var nb = readingNeighbors(meter, readings, dateIso);
+    if (nb.prevValue !== null && !isNaN(nb.prevValue) && value < nb.prevValue) {
+      return 'Показание меньше предыдущего (' + nb.prevValue +
+        (nb.prev ? ' от ' + formatDate(nb.prev.date) : ' (начальное)') +
+        '). Проверьте дату и значение.';
+    }
+    if (nb.next && !isNaN(Number(nb.next.value)) && value > Number(nb.next.value)) {
+      return 'Показание за ' + formatDate(dateIso) + ' не может быть больше последующего (' +
+        nb.next.value + ' от ' + formatDate(nb.next.date) + '). Проверьте дату и значение.';
+    }
+    return null;
+  }
+
   /** Аномален ли расход (> среднего × ANOMALY_FACTOR) */
   function isAnomalous(consumption, readingsDesc, initialValue) {
     if (!(consumption > 0)) { return false; }
@@ -362,7 +408,7 @@
       deltaForTariff = cons > 0 ? cons : 0;
       var anomalous = isAnomalous(cons, readings, meter.initialValue);
       var costBadge = (window.ValuePack && deltaForTariff > 0)
-        ? ' · <strong>' + String(window.ValuePack.calcConsumptionRub(meter, deltaForTariff)).replace('.', ',') + '\u00A0\u20BD</strong>'
+        ? ' · <strong>' + Number(window.ValuePack.calcConsumptionRub(meter, deltaForTariff)).toFixed(2).replace('.', ',') + '\u00A0\u20BD</strong>'
         : '';
       consumptionHtml =
         '<span class="consumption-badge ' + (anomalous ? 'consumption-badge--warn' : 'consumption-badge--ok') + '">' +
@@ -374,7 +420,7 @@
       if (cons0 >= 0) {
         deltaForTariff = cons0;
         var costBadge0 = (window.ValuePack && deltaForTariff > 0)
-          ? ' · <strong>' + String(window.ValuePack.calcConsumptionRub(meter, deltaForTariff)).replace('.', ',') + '\u00A0\u20BD</strong>'
+          ? ' · <strong>' + Number(window.ValuePack.calcConsumptionRub(meter, deltaForTariff)).toFixed(2).replace('.', ',') + '\u00A0\u20BD</strong>'
           : '';
         consumptionHtml =
           '<span class="consumption-badge consumption-badge--ok">' +
@@ -811,28 +857,26 @@
 
     openModal(readingFormHtml(meter, prev.value, prev.isInitial, avg, unit), function (card, close) {
       var valueInput = card.querySelector('#f-value');
+      var dateInput = card.querySelector('[name="date"]');
       var previewBox = card.querySelector('#e-preview');
 
-      // Живой расчёт расхода при вводе
-      valueInput.addEventListener('input', function () {
-        valueInput.classList.remove('is-invalid');
-        card.querySelector('#e-value').textContent = '';
-        card.querySelector('#e-save').textContent = '';
-
-        var value = parseDecimal(valueInput.value);
+      function updatePreview() {
         previewBox.textContent = '';
         previewBox.className = 'form-error';
 
+        var value = parseDecimal(valueInput.value);
         if (value === null) { return; }
-
-        if (prev.value !== null && value < prev.value) {
-          previewBox.textContent = 'Меньше предыдущего (' + formatReading(prev.value, unit) + ') — сохранить нельзя';
+        var dateValue = dateInput.value || todayISO();
+        var orderErr = chronologyError(meter, readings, value, dateValue);
+        if (orderErr) {
+          previewBox.textContent = orderErr + ' Сохранить нельзя.';
           previewBox.classList.add('error-text');
           return;
         }
 
-        var cons = prev.value !== null ? Math.round((value - prev.value) * 10) / 10 : null;
-        if (cons === null) { return; }
+        var nb = readingNeighbors(meter, readings, dateValue);
+        if (nb.prevValue === null) { return; }
+        var cons = Math.round((value - nb.prevValue) * 10) / 10;
 
         if (isAnomalous(cons, readings, meter.initialValue)) {
           previewBox.textContent = 'Расход ' + formatConsumption(cons, unit) +
@@ -843,7 +887,17 @@
           previewBox.textContent = 'Расход за период: ' + formatConsumption(cons, unit);
           previewBox.classList.add('success-text');
         }
+      }
+
+      // Живой расчёт расхода при вводе значения или смене даты
+      valueInput.addEventListener('input', function () {
+        valueInput.classList.remove('is-invalid');
+        card.querySelector('#e-value').textContent = '';
+        card.querySelector('#e-save').textContent = '';
+        updatePreview();
       });
+      dateInput.addEventListener('input', updatePreview);
+      dateInput.addEventListener('change', updatePreview);
 
       ['value', 'date'].forEach(function (name) {
         var input = card.querySelector('[name="' + name + '"]');
@@ -877,7 +931,6 @@
     if (!meter) { return; }
 
     var readings = readingsOf(meterId);
-    var prev = previousValue(meter, readings);
     var unit = unitFor(meter);
     var ok = true;
 
@@ -898,23 +951,31 @@
       fail('value', 'Число, не больше одного знака после запятой');
     } else if (value < 0) {
       fail('value', 'Показание не может быть отрицательным');
-    } else if (prev.value !== null && value < prev.value) {
-      // КРИТИЧЕСКАЯ ВАЛИДАЦИЯ из ТЗ
-      fail('value', 'Новое показание не может быть меньше предыдущего (' +
-        formatReading(prev.value, unit) + '). Если счётчик заменён — удалите старые ' +
-        'показания или создайте новый счётчик.');
     }
 
     if (!date) {
       fail('date', 'Выбери дату показания');
     } else if (isNaN(new Date(date).getTime())) {
       fail('date', 'Некорректная дата');
+    } else if (ok) {
+      // КРИТИЧЕСКАЯ ВАЛИДАЦИЯ из ТЗ + проверка с учётом даты: нельзя
+      // вписать в прошлое значение больше последующего (баг 7731856).
+      var seqErr = chronologyError(meter, readings, value, date);
+      if (seqErr) {
+        if (!seqErr || seqErr.indexOf('последующего') === -1) {
+          seqErr = seqErr + ' Если счётчик заменён — удалите старые показания или создайте новый счётчик.';
+        }
+        fail('value', seqErr);
+      }
     }
 
     if (!ok) { return; }
 
-    // Расход: от последнего показания или от начального значения
-    var consumption = prev.value !== null ? Math.round((value - prev.value) * 10) / 10 : 0;
+    // Расход: от хронологически предыдущего показания (или начального)
+    var nbFinal = readingNeighbors(meter, readings, date);
+    var consumption = nbFinal.prevValue !== null
+      ? Math.round((value - nbFinal.prevValue) * 10) / 10
+      : 0;
 
     var readingData = {
       meterId: meterId,

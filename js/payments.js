@@ -665,6 +665,13 @@
           return '<option value="' + esc(c.name) + '"' + selected + '>' + esc(c.name) + '</option>';
         }).join('');
 
+    // Буга 7731876: если у старого платежа категория не из списка,
+    // не даём select молча подменить её на первую («Коммунальные»).
+    if (!isNew && payment.category && categoryOptions.indexOf('value="' + esc(payment.category) + '"') === -1) {
+      categoryOptions = '<option value="' + esc(payment.category) + '" selected>' +
+        esc(payment.category) + '</option>' + categoryOptions;
+    }
+
     // У новой записи пустой выбор — пользователь обязан указать категорию
     var categorySelect = isNew
       ? '<option value="">Выберите категорию</option>' + categoryOptions

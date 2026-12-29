@@ -83,12 +83,33 @@
 
   /** Ручной выбор пользователя: 'light' | 'dark' | 'auto' | null */
   var userThemePreference = null;
+  /** Ключ VK Storage для темы оформления (баг 7731841: переживает чистку кеша) */
+  var THEME_VK_KEY = 'myorder_theme_mode';
+  /** Была ли локальная настройка темы (localStorage) до запуска */
+  var hadLocalThemePref = false;
   try {
     var storedTheme = localStorage.getItem('myorder_user_theme');
     if (storedTheme === 'light' || storedTheme === 'dark' || storedTheme === 'auto') {
+      hadLocalThemePref = true;
       userThemePreference = storedTheme === 'auto' ? null : storedTheme;
     }
   } catch (e) {}
+
+  /** Последняя известная тема клиента VK ('light'|'dark'|null) */
+  var vkClientTheme = null;
+
+  /**
+   * Тема ВКонтакте из значения схемы/внешнего вида.
+   * space_gray — это СВЕТЛАЯ серая схема VK; тёмные схемы содержат dark
+   * (vkcom_dark / space_dark) или приходят в поле appearance:'dark'
+   * (баг 7731969: «Как в VK» не учитывала appearance).
+   * @param {*} raw @returns {?string}
+   */
+  function vkSchemeTheme(raw) {
+    var s = String(raw || '').toLowerCase();
+    if (!s) { return null; }
+    return /dark/i.test(s) ? 'dark' : 'light';
+  }
 
   /**
    * Читает тему из строки запуска или сохранённого выбора пользователя.
@@ -105,12 +126,45 @@
       var p = new URLSearchParams(window.location.search);
       var manual = p.get('theme');
       if (manual) { return String(manual).toLowerCase() === 'dark' ? 'dark' : 'light'; }
-      var scheme = p.get('vk_color_scheme');
-      if (!scheme) { return null; }
-      return /dark/i.test(scheme) ? 'dark' : 'light';
+      return vkSchemeTheme(p.get('vk_color_scheme'));
     } catch (e) {
       return null;
     }
+  }
+
+  /**
+   * Применяет режим темы ('light' | 'dark' | 'auto'), опционально сохраняя
+   * его локально и отправляя в VK Storage.
+   * @param {string} mode
+   * @param {boolean} persist
+   * @returns {string} итоговая тема ('light' | 'dark')
+   */
+  function applyThemeMode(mode, persist) {
+    if (mode === 'auto') {
+      userThemePreference = null;
+      if (persist) {
+        try { localStorage.setItem('myorder_user_theme', 'auto'); } catch (e) {}
+        try { storageSet(THEME_VK_KEY, 'auto'); } catch (e) {}
+      }
+      var defaultTheme = vkClientTheme;
+      if (!defaultTheme) {
+        try {
+          defaultTheme = vkSchemeTheme(new URLSearchParams(window.location.search).get('vk_color_scheme'));
+        } catch (e) {}
+      }
+      applyTheme(defaultTheme || 'light', false);
+      return currentTheme;
+    }
+    if (mode === 'dark' || mode === 'light') {
+      userThemePreference = mode;
+      if (persist) {
+        try { localStorage.setItem('myorder_user_theme', mode); } catch (e) {}
+        try { storageSet(THEME_VK_KEY, mode); } catch (e) {}
+      }
+      applyTheme(mode, false);
+      return currentTheme;
+    }
+    return currentTheme;
   }
 
   /**
@@ -169,7 +223,12 @@
     currentTheme = theme === 'dark' ? 'dark' : 'light';
     if (isUserManual) {
       userThemePreference = currentTheme;
-      try { localStorage.setItem('myorder_user_theme', currentTheme); } catch (e) {}
+      // Сохраняем выбор только внутри VK (localStorage + VK Storage).
+      // В обычном браузере ручная тема — на текущую сессию (тест 7.9.1).
+      if (isVK()) {
+        try { localStorage.setItem('myorder_user_theme', currentTheme); } catch (e) {}
+        try { storageSet(THEME_VK_KEY, currentTheme); } catch (e) {}
+      }
     }
     var root = document.documentElement;
     root.setAttribute('data-theme', currentTheme);
@@ -197,11 +256,10 @@
         return;
       }
       var data = detail.data || {};
-      var scheme = String(data.scheme || '');
-      if (/dark/i.test(scheme)) {
-        applyTheme('dark');
-      } else if (scheme) {
-        applyTheme('light');
+      var vkTheme = vkSchemeTheme(data.appearance) || vkSchemeTheme(data.scheme);
+      if (vkTheme) {
+        vkClientTheme = vkTheme;
+        applyTheme(vkTheme);
       }
       if (data.appearance_id) { /* зарезервировано: токены клиента VK */ }
     }
@@ -471,6 +529,11 @@
     var launchLang = langFromLaunchParams();
     if (launchLang) { currentLang = launchLang; }
 
+    // Тема клиента VK из launch-параметра — пригодится режиму «Как в VK»
+    try {
+      vkClientTheme = vkSchemeTheme(new URLSearchParams(window.location.search).get('vk_color_scheme'));
+    } catch (e) {}
+
     // 1. Тема. Источник по приоритету: ручной тест (?theme=) → launch-параметр
     //    VK → light. Системную тему ОС НЕ читаем: вне ВКонтакте приложение по
     //    критериям этапа обязано выглядеть как раньше (светлая тема).
@@ -484,10 +547,24 @@
     // 2. Подписка на события клиента (тема, язык) — до VKWebAppInit
     if (bridge.subscribe) { bridge.subscribe(onBridgeEvent); }
 
-    // 3. VKWebAppInit — обязательный первый вызов для мобильных клиентов
+    // 3. VKWebAppInit — обязательный ПЕРВЫЙ вызов моста для мобильных клиентов
     Promise.resolve()
       .then(function () { return bridge.send('VKWebAppInit'); })
-      .catch(function () { /* desktop web может не отвечать — не критично */ });
+      .catch(function () { /* desktop web может не отвечать — не критично */ })
+      .then(function () {
+        // 3.1. Тема из VK Storage: после очистки кеша настройка должна
+        // восстановиться (баг 7731841). Если в облаке пусто — выгружаем локальную.
+        return storageGet(THEME_VK_KEY).then(function (cloudMode) {
+          if (cloudMode === 'auto' || cloudMode === 'light' || cloudMode === 'dark') {
+            hadLocalThemePref = true;
+            applyThemeMode(cloudMode, false);
+            try { localStorage.setItem('myorder_user_theme', cloudMode); } catch (e) {}
+          } else if (hadLocalThemePref) {
+            storageSet(THEME_VK_KEY, userThemePreference || 'auto');
+          }
+        });
+      })
+      .catch(function () {});
 
     // 4. Тема из launch-параметра могла отсутствовать — запрашиваем конфиг
     //    (клиент сам пришлёт VKWebAppUpdateConfig; явный запрос не нужен)
@@ -541,28 +618,13 @@
     themeMode: function () { return userThemePreference || 'auto'; },
     /** Установка режима темы ('light' | 'dark' | 'auto') */
     setThemeMode: function (mode) {
-      if (mode === 'auto') {
-        userThemePreference = null;
-        try { localStorage.removeItem('myorder_user_theme'); } catch (e) {}
-        var defaultTheme = null;
-        try {
-          var p = new URLSearchParams(window.location.search);
-          var scheme = p.get('vk_color_scheme');
-          if (scheme) { defaultTheme = /dark/i.test(scheme) ? 'dark' : 'light'; }
-        } catch (e) {}
-        applyTheme(defaultTheme || 'light', false);
-        return currentTheme;
-      }
-      if (mode === 'dark' || mode === 'light') {
-        applyTheme(mode, true);
-        return currentTheme;
-      }
-      return currentTheme;
+      return applyThemeMode(mode, true);
     },
-    /** Циклическая смена темы — переключает светлую/тёмную */
+    /** Быстрая смена темы в текущей сессии (без записи в хранилище) */
     toggleTheme: function () {
       var next = currentTheme === 'dark' ? 'light' : 'dark';
-      applyTheme(next, true);
+      userThemePreference = next;
+      applyTheme(next, false);
       return next;
     },
     /** @returns {Promise<void>} */

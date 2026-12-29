@@ -287,11 +287,26 @@
   /** Получить следующую дату для повторяющейся задачи */
   function nextDueDate(parentDate, recurring) {
     if (!parentDate) return null;
-    var d = new Date(parentDate + 'T00:00:00');
+    var parts = String(parentDate).split('-');
+    var y = Number(parts[0]);
+    var m = Number(parts[1]);
+    var day = Number(parts[2]);
+    if (!y || !m || !day) return null;
+    var d = new Date(y, m - 1, day);
+    if (isNaN(d.getTime())) return null;
     switch (recurring) {
       case 'daily':   d.setDate(d.getDate() + 1); break;
       case 'weekly':  d.setDate(d.getDate() + 7); break;
-      case 'monthly': d.setMonth(d.getMonth() + 1); break;
+      case 'monthly': {
+        // Буга 7731867: 31 января + 1 месяц не должно превращаться в 3 марта.
+        // Переводим на первый день месяца и берём последний день целевого месяца,
+        // если исходного числа в нём нет.
+        var targetMonth = d.getMonth() + 1;
+        var targetYear = d.getFullYear();
+        var daysInTarget = new Date(targetYear, targetMonth + 1, 0).getDate();
+        d = new Date(targetYear, targetMonth, Math.min(day, daysInTarget));
+        break;
+      }
     }
     return d.getFullYear() + '-' +
            String(d.getMonth() + 1).padStart(2, '0') + '-' +
@@ -323,6 +338,9 @@
       dueTime: currentTask.dueTime || null,
       priority: currentTask.priority || 'medium',
       recurring: currentTask.recurring,
+      category: currentTask.category || undefined,
+      familyScope: currentTask.familyScope || undefined,
+      propertyId: currentTask.propertyId || undefined,
       isTemplate: false,
       parentTaskId: currentTask.id,
       completed: false,

@@ -150,8 +150,13 @@
     if (card.classList.contains('task-card')) {
       var chk = card.querySelector('.task-checkbox');
       if (chk && !chk.checked) {
-        chk.checked = true;
-        chk.dispatchEvent(new Event('change', { bubbles: true }));
+        var idAttr = (chk.getAttribute('data-task-toggle') || card.getAttribute('data-id'));
+        if (window.Tasks && typeof window.Tasks.toggleComplete === 'function' && idAttr) {
+          window.Tasks.toggleComplete(Number(idAttr));
+        } else {
+          chk.checked = true;
+          chk.dispatchEvent(new Event('change', { bubbles: true }));
+        }
       }
     } else if (card.classList.contains('payment-card')) {
       var toggleBtn = card.querySelector('[data-action="toggle-status"]');

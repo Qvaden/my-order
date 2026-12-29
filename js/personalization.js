@@ -575,6 +575,7 @@
       vibrationEnabled: cachedHaptics,
       soundEnabled: cachedSound,
       homeLayout: cachedHomeLayout,
+      themeMode: (window.VK && window.VK.themeMode) ? window.VK.themeMode() : undefined,
       customCategories: cachedCategories,
       tariffs: window.ValuePack && window.ValuePack.getTariffs ? window.ValuePack.getTariffs() : undefined,
       warranties: window.ValuePack && window.ValuePack.getWarranties ? window.ValuePack.getWarranties() : undefined,
@@ -621,6 +622,12 @@
     if (Array.isArray(p.homeLayout) && p.homeLayout.length) {
       cachedHomeLayout = clone(p.homeLayout);
       writes.push(writeSetting(SET_HOME_LAYOUT, cachedHomeLayout));
+    }
+
+    if (p.themeMode === 'light' || p.themeMode === 'dark' || p.themeMode === 'auto') {
+      if (window.VK && typeof window.VK.setThemeMode === 'function') {
+        window.VK.setThemeMode(p.themeMode);
+      }
     }
 
     if (p.tariffs && window.ValuePack && window.ValuePack.setTariffs) {

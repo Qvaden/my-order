@@ -688,8 +688,10 @@ const tplCheck = await page.evaluate(async () => {
     .then((ev) => ({ hit: ev.some((e) => e.title === 'Шаблон подписки') }))
     .then((r) => window.DB.delete('payments', id).then(() => r));
 });
-check('12.9.8 recurring-шаблон (isTemplate) — заготовка, а не событие: не напоминает',
-  tplCheck.hit === false, tplCheck);
+// Баг 7732569: регулярный платёж помечен isTemplate, но это полноценное
+// событие напоминаний и календаря, а не пустая заготовка.
+check('12.9.8 recurring-платёж (isTemplate) участвует в напоминаниях',
+  tplCheck.hit === true, tplCheck);
 
 /* ================================================================
    12.10 Показ: ветки разрешения, троттлинг, де-дуп по дню

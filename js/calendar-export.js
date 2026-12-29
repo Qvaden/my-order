@@ -311,6 +311,9 @@
       // закрывают после работы, а не в 9 утра
       var recurring = record.frequency && record.frequency !== 'once';
       item.dueTime = recurring ? '19:00' : time.hhmm;
+      if (record.frequency === 'monthly') { item.rrule = 'FREQ=MONTHLY'; }
+      else if (record.frequency === 'quarterly') { item.rrule = 'FREQ=MONTHLY;INTERVAL=3'; }
+      else if (record.frequency === 'yearly') { item.rrule = 'FREQ=YEARLY'; }
     } else if (type === 'task') {
       item.dueTime = safeTime(record.dueTime, time.hhmm);
       item.privateLabel = item.name;
@@ -380,7 +383,10 @@
 
       function push(type, list) {
         (list || []).forEach(function (record) {
-          if (record.isTemplate || record.archived) { return; }
+          // Буга 7732569: регулярные платежи помечены isTemplate, но они
+          // полноценные события календаря и напоминаний, а не заготовки.
+          if (record.archived) { return; }
+          if (type !== 'payment' && record.isTemplate) { return; }
           if (type === 'task' && record.completed) { return; }
           if (type === 'payment' && record.status === 'paid') { return; }
           var item = toEvent(type, record, prefs);
@@ -501,6 +507,7 @@
       ['STATUS', '', 'CONFIRMED']
     ];
 
+    if (item.rrule) { lines.push(['RRULE', '', item.rrule]); }
     if (item.dueTime) { lines.push(endProp(where, item.dueTime)); }
 
     triggersFor(item, prefs).forEach(function (trigger) {

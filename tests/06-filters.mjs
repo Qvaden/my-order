@@ -106,15 +106,23 @@ check('5.2.1 «Все» показывает все 7 документов', doc
 
 await chip('data-doc-filter', 'expiring');
 const expiring = await domIds('.document-card');
-// Независимый расчёт по правилам getStatus: days<=URGENT(7) → expiring,
-// days<=30 → expiring; reminderDays порога для фильтра неused (getStatus зовётся с DEFAULT_REMINDER)
+// Независимый расчёт по правилам фильтров (баги 7732030/7732221):
+// «истекают скоро» = 0 ≤ days ≤ reminderDays; reminderDays=0 — «не напоминать».
 const daysUntil = (d) => Math.round((new Date(d + 'T00:00:00') - new Date(iso(0) + 'T00:00:00')) / 86400000);
-const expExpect = all.documents.filter((d) => {
+const expThreshold = (d) => {
+  const raw = d.reminderDays;
+  if (raw === 0 || raw === '0') return null;
+  const v = Number(raw);
+  return v > 0 ? v : 30;
+};
+const isExpiring = (d) => {
   if (!d.expiryDate) return false;
   const n = daysUntil(d.expiryDate);
-  return n >= 0 && n <= 30;
-}).map((d) => d.id).sort();
-check('5.2.2 «Истекают скоро» = документы с 0 ≤ days ≤ 30',
+  const t = expThreshold(d);
+  return n >= 0 && t !== null && n <= t;
+};
+const expExpect = all.documents.filter(isExpiring).map((d) => d.id).sort();
+check('5.2.2 «Истекают скоро» = документы с 0 ≤ days ≤ reminderDays',
   expiring.slice().sort().join() === expExpect.join(), { dom: expiring, expect: expExpect });
 
 const todayDoc = all.documents.find((d) => d.name === 'D0 истекает сегодня');
@@ -132,10 +140,10 @@ await chip('data-doc-filter', 'active');
 const activeDom = await domIds('.document-card');
 const activeExpect = all.documents.filter((d) => {
   if (!d.expiryDate) return true;
-  const n = daysUntil(d.expiryDate);
-  return n > 30;
+  if (daysUntil(d.expiryDate) < 0) return false;
+  return !isExpiring(d);
 }).map((d) => d.id).sort();
-check('5.2.5 «Активные» = days > 30 и документы без срока',
+check('5.2.5 «Активные» = не истекают скоро и не просрочены',
   activeDom.slice().sort().join() === activeExpect.join(), { dom: activeDom, expect: activeExpect });
 
 const sums = expiring.length + expiredDom.length + activeDom.length;

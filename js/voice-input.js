@@ -21,12 +21,61 @@
     return Boolean(getSpeechClass());
   }
 
+  /** Показывает сообщение пользователю в любом окружении (баг 7731883) */
+  function notifyUser(message, type) {
+    if (window.VK && typeof window.VK.notify === 'function') {
+      try { window.VK.notify(message, type || 'info', 4200); return; } catch (e) {}
+    }
+    if (typeof window.showToast === 'function') {
+      try { window.showToast(message, type || 'info'); return; } catch (e) {}
+    }
+    if (type === 'error') {
+      try { alert(message); } catch (e) {}
+    }
+  }
+
+  function resetButton(triggerBtn) {
+    isRecording = false;
+    if (triggerBtn) {
+      triggerBtn.classList.remove('is-listening');
+      triggerBtn.innerHTML = '🎙️';
+      triggerBtn.setAttribute('title', 'Голосовой ввод');
+      triggerBtn.removeAttribute('aria-busy');
+    }
+  }
+
+  /**
+   * Запрашивает доступ к микрофону, если браузер это умеет. Нужен, чтобы
+   * на iOS/в WebView VK пользователь увидел системный запрос, даже когда
+   * SpeechRecognition недоступен (баг 7731883).
+   * @returns {Promise<boolean>}
+   */
+  function requestMicPermission() {
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      return Promise.resolve(false);
+    }
+    return navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+      try {
+        stream.getTracks().forEach(function (t) { t.stop(); });
+      } catch (e) {}
+      return true;
+    }).catch(function () {
+      return false;
+    });
+  }
+
   function toggleRecord(targetInput, triggerBtn) {
     var Speech = getSpeechClass();
     if (!Speech) {
-      if (window.VK && window.VK.notify) {
-        window.VK.notify('Голосовой ввод не поддерживается в этом браузере', 'info');
-      }
+      if (triggerBtn) { triggerBtn.setAttribute('aria-busy', 'true'); }
+      requestMicPermission().then(function (micOk) {
+        if (triggerBtn) { triggerBtn.removeAttribute('aria-busy'); }
+        if (!micOk) {
+          notifyUser('Разрешите доступ к микрофону в настройках браузера или устройства, затем повторите.', 'error');
+        } else {
+          notifyUser('Распознавание речи не поддерживается в этом браузере VK. Введите текст вручную.', 'info');
+        }
+      });
       return;
     }
 
@@ -81,33 +130,29 @@
       };
 
       recognition.onerror = function (event) {
-        console.warn('[VoiceInput] Ошибка распознавания:', event.error);
-        if (event.error === 'not-allowed' || event.error === 'audio-capture') {
-          if (window.VK && window.VK.notify) {
-            window.VK.notify('Разрешите доступ к микрофону в настройках устройства', 'error');
-          }
+        var code = event && event.error ? String(event.error) : 'unknown';
+        console.warn('[VoiceInput] Ошибка распознавания:', code);
+        if (code === 'not-allowed' || code === 'service-not-allowed' || code === 'audio-capture') {
+          notifyUser('Разрешите доступ к микрофону в настройках устройства', 'error');
+        } else if (code === 'no-speech') {
+          notifyUser('Речь не распознана. Попробуйте ещё раз.', 'info');
+        } else if (code === 'network') {
+          notifyUser('Нет связи с сервисом распознавания речи. Попробуйте позже или введите текст.', 'error');
+        } else {
+          notifyUser('Не удалось распознать речь. Введите текст вручную.', 'error');
         }
-        if (triggerBtn) {
-          triggerBtn.classList.remove('is-listening');
-          triggerBtn.innerHTML = '🎙️';
-          triggerBtn.setAttribute('title', 'Голосовой ввод');
-        }
-        isRecording = false;
+        resetButton(triggerBtn);
       };
 
       recognition.onend = function () {
-        isRecording = false;
-        if (triggerBtn) {
-          triggerBtn.classList.remove('is-listening');
-          triggerBtn.innerHTML = '🎙️';
-          triggerBtn.setAttribute('title', 'Голосовой ввод');
-        }
+        resetButton(triggerBtn);
       };
 
       recognition.start();
     } catch (err) {
       console.error('[VoiceInput] Старт не удался:', err);
-      isRecording = false;
+      resetButton(triggerBtn);
+      notifyUser('Не удалось запустить микрофон. Проверьте разрешение и попробуйте снова.', 'error');
     }
   }
 

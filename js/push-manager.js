@@ -344,7 +344,8 @@
       }
 
       (res[0] || []).forEach(function (p) {
-        if (p.status !== 'pending' || p.isTemplate || !p.date) { return; }
+        // Регулярные платежи (isTemplate) — тоже события, о них нужно напоминать
+        if (p.status !== 'pending' || !p.date) { return; }
         var delta = dayDelta(String(p.date).slice(0, 10), today);
         if (isNaN(delta)) { return; }
         // Напоминание о платеже: в день срока; просрочку показываем всегда —

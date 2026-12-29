@@ -29,6 +29,49 @@
    * @param {string} text
    * @returns {{type: 'meter'|'payment'|'task', data: Object, previewText: string}|null}
    */
+  /** Локальная дата YYYY-MM-DD (без UTC-сдвига, баг 7731881) */
+  function localIsoDate(date) {
+    var d = date || new Date();
+    return d.getFullYear() + '-' +
+      String(d.getMonth() + 1).padStart(2, '0') + '-' +
+      String(d.getDate()).padStart(2, '0');
+  }
+
+  /**
+   * Разбор срока «до 25», «на 29.12.2026» с проверкой существования даты.
+   * @returns {?string} null, если дата не существует (баг 7732032)
+   */
+  function parseQuickDate(token, today) {
+    if (!token) { return localIsoDate(today); }
+    var base = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    var full = /^(\d{1,2})[./](\d{1,2})(?:[./](\d{2,4}))?$/.exec(token);
+    if (full) {
+      var dd = Number(full[1]);
+      var mm = Number(full[2]);
+      var yy = full[3] ? Number(full[3]) : base.getFullYear();
+      if (yy < 100) { yy += 2000; }
+      if (mm < 1 || mm > 12 || dd < 1 || dd > 31) { return null; }
+      var explicit = new Date(yy, mm - 1, dd);
+      if (explicit.getFullYear() !== yy || explicit.getMonth() !== mm - 1 || explicit.getDate() !== dd) {
+        return null;
+      }
+      return localIsoDate(explicit);
+    }
+    var day = parseInt(token, 10);
+    if (!/^\d{1,2}$/.test(token) || !(day >= 1 && day <= 31)) { return null; }
+    // Ищем ближайший месяц (текущий или следующий), где такое число существует
+    // и дата не раньше сегодняшней (баг 7732032: «до 32» больше не проходит).
+    for (var shift = 0; shift < 12; shift++) {
+      var y = base.getFullYear();
+      var m = base.getMonth() + shift;
+      var candidate = new Date(y, m, day);
+      if (candidate.getDate() !== day) { continue; } // такого дня в месяце нет
+      if (candidate < base) { continue; }
+      return localIsoDate(candidate);
+    }
+    return null;
+  }
+
   function parseQuickInput(text) {
     if (!text || typeof text !== 'string') return null;
     var raw = text.trim();
@@ -37,28 +80,28 @@
     var lower = raw.toLowerCase();
 
     // 1. Счётчики: слова-маркеры воды/света/газа + число показания
-    var meterMatch = lower.match(/(свет|электроэнергия|электричество|вода\s*(хол|гор)?|газ|отопление)\s*[:=]?\s*(\d+[.,]?\d*)/i);
+    var meterMatch = lower.match(/(горячая\s+вода|холодная\s+вода|вода(?:\s+(?:гор|хол)[а-я]*)?|свет|электроэнергия|электричество|газ|отопление)\s*[:=]?\s*(\d+[.,]?\d*)/i);
     if (meterMatch) {
       var meterKey = meterMatch[1].trim();
-      var readingVal = parseFloat(meterMatch[3].replace(',', '.'));
+      var readingVal = parseFloat(meterMatch[2].replace(',', '.'));
       var meterType = 'electricity';
       var meterTitle = 'Электричество';
 
-      if (/вода.*хол/i.test(meterKey)) {
-        meterType = 'cold_water'; meterTitle = 'Холодная вода';
-      } else if (/вода.*гор/i.test(meterKey)) {
-        meterType = 'hot_water'; meterTitle = 'Горячая вода';
+      if (/горяч|гор\b|вода\s*гор/i.test(meterKey)) {
+        meterType = 'hot'; meterTitle = 'Горячая вода';
+      } else if (/холодн|хол\b|вода\s*хол/i.test(meterKey)) {
+        meterType = 'cold'; meterTitle = 'Холодная вода';
       } else if (/вода/i.test(meterKey)) {
         meterType = 'water'; meterTitle = 'Вода';
       } else if (/газ/i.test(meterKey)) {
         meterType = 'gas'; meterTitle = 'Газ';
       } else if (/отопление/i.test(meterKey)) {
-        meterType = 'heating'; meterTitle = 'Отопление';
+        meterType = 'other'; meterTitle = 'Отопление';
       }
 
       return {
         type: 'meter',
-        data: { type: meterType, title: meterTitle, value: readingVal },
+        data: { type: meterType, title: meterTitle, value: readingVal, raw: raw },
         previewText: 'Счётчик «' + meterTitle + '»: внести показание ' + readingVal
       };
     }
@@ -71,17 +114,12 @@
 
       if (amountNum > 0 && title.length >= 2) {
         var today = new Date();
-        var targetDate = today.toISOString().slice(0, 10);
-
-        if (paymentMatch[3]) {
-          var day = parseInt(paymentMatch[3], 10);
-          if (day >= 1 && day <= 31) {
-            var d = new Date(today.getFullYear(), today.getMonth(), day);
-            if (d < today) {
-              d = new Date(today.getFullYear(), today.getMonth() + 1, day);
-            }
-            targetDate = d.toISOString().slice(0, 10);
-          }
+        var targetDate = parseQuickDate(paymentMatch[3], today);
+        if (!targetDate) {
+          return {
+            type: 'error',
+            previewText: 'Такой даты не существует. Укажите день от 1 до 31 или дату в формате ДД.ММ.ГГГГ.'
+          };
         }
 
         return {
@@ -117,12 +155,47 @@
 
   function guessCategory(title) {
     var t = title.toLowerCase();
-    if (/свет|вода|газ|отопление|жку|жкх|квартплата|капремонт/i.test(t)) return 'Коммуналка';
-    if (/интернет|связь|телефон|тв|провайдер/i.test(t)) return 'Интернет и связь';
+    // Значения обязаны совпадать со списком категорий платежей (баг 7731876).
+    if (/свет|вода|газ|отопление|жку|жкх|квартплата|капремонт/i.test(t)) return 'Коммунальные';
+    if (/телефон|мобильн|связь|сим/i.test(t)) return 'Мобильная связь';
+    if (/интернет|тв|провайдер/i.test(t)) return 'Интернет';
     if (/кредит|ипотека|банк|займ/i.test(t)) return 'Кредиты';
-    if (/налог|госуслуги|штраф/i.test(t)) return 'Налоги';
     if (/подписка|музыка|кино/i.test(t)) return 'Подписки';
-    return 'Прочее';
+    if (/налог|госуслуги|штраф|личн/i.test(t)) return 'Личные';
+    return 'Другое';
+  }
+
+  /** Совместимость типа счётчика из умной строки с METER_TYPES */
+  function meterTypeMatches(meter, parsedType) {
+    var mt = String(meter && meter.type || '');
+    if (parsedType === 'water') {
+      return mt === 'cold' || mt === 'hot' || mt === 'cold_water' || mt === 'hot_water' || mt === 'water';
+    }
+    if (parsedType === 'hot') {
+      return mt === 'hot' || mt === 'hot_water';
+    }
+    if (parsedType === 'cold') {
+      return mt === 'cold' || mt === 'cold_water';
+    }
+    return mt === parsedType;
+  }
+
+  function meterTypeForCreate(parsedType) {
+    if (parsedType === 'hot' || parsedType === 'hot_water') { return 'hot'; }
+    if (parsedType === 'cold' || parsedType === 'cold_water' || parsedType === 'water') { return 'cold'; }
+    if (parsedType === 'gas') { return 'gas'; }
+    if (parsedType === 'electricity') { return 'electricity'; }
+    return 'other';
+  }
+
+  function latestMeterValue(meter, readings) {
+    var own = readings.filter(function (r) { return r.meterId === meter.id; });
+    own.sort(function (a, b) {
+      var cmp = String(b.date || '').localeCompare(String(a.date || ''));
+      return cmp !== 0 ? cmp : (Number(b.id) || 0) - (Number(a.id) || 0);
+    });
+    if (own.length > 0) { return Number(own[0].value); }
+    return typeof meter.initialValue === 'number' ? meter.initialValue : null;
   }
 
   /**
@@ -134,29 +207,99 @@
     }
 
     if (parsed.type === 'meter') {
-      return window.DB.getAll('meters').then(function (meters) {
-        var found = null;
-        for (var i = 0; i < meters.length; i++) {
-          if (meters[i].type === parsed.data.type || (meters[i].title && meters[i].title.toLowerCase().indexOf(parsed.data.title.toLowerCase()) !== -1)) {
-            found = meters[i];
-            break;
+      return Promise.all([
+        window.DB.getAll('meters'),
+        window.DB.getAll('meter_readings')
+      ]).then(function (res) {
+        var meters = res[0] || [];
+        var readings = res[1] || [];
+        // Буга 7731904: ищем счётчик только среди объектов текущего пользователя,
+        // чтобы показание не ушло в другой объект (квартиру с дачи).
+        var scoped = (window.Properties && window.Properties.filter)
+          ? window.Properties.filter(meters)
+          : meters;
+
+        var matches = scoped.filter(function (m) {
+          if (meterTypeMatches(m, parsed.data.type)) { return true; }
+          var nm = String(m.name || m.title || '').toLowerCase();
+          var q = String(parsed.data.title || '').toLowerCase();
+          return q && nm.indexOf(q) !== -1;
+        });
+
+        if (matches.length > 1) {
+          // Буга 7731967: при неоднозначном выборе просим уточнить счётчик.
+          return Promise.reject(new Error(
+            'Найдено несколько подходящих счётчиков. Уточните название счётчика в умной строке.'));
+        }
+
+        var found = matches.length === 1 ? matches[0] : null;
+
+        // Если счётчик не найден на активном объекте, не пишем показание в
+        // чужой объект (баг 7731904): предлагаем создать счётчик здесь.
+        var askCreate = Promise.resolve(true);
+        if (!found && meters.length > 0) {
+          var activeName = (window.Properties && window.Properties.getActive)
+            ? (window.Properties.getActive().title || 'выбранном объекте')
+            : 'выбранном объекте';
+          var confirmMsg = scoped.length === 0
+            ? 'На объекте «' + activeName + '» нет счётчиков. Создать счётчик «' + parsed.data.title + '» и внести показание?'
+            : 'На объекте «' + activeName + '» нет счётчика «' + parsed.data.title + '». Создать его и внести показание?';
+          var bridge = window.vkBridge;
+          if (bridge && typeof bridge.send === 'function') {
+            askCreate = bridge.send('VKWebAppShowConfirm', {
+              title: 'Новый счётчик',
+              message: confirmMsg
+            }).then(function (res) {
+              return !(res && res.result === false);
+            }).catch(function () {
+              return typeof window.confirm === 'function' ? window.confirm(confirmMsg) : false;
+            });
+          } else {
+            askCreate = Promise.resolve(typeof window.confirm === 'function' ? window.confirm(confirmMsg) : false);
           }
         }
 
-        var p = found
-          ? Promise.resolve(found.id)
-          : window.DB.add('meters', {
-              type: parsed.data.type,
-              title: parsed.data.title,
-              unit: parsed.data.type === 'electricity' ? 'кВт·ч' : 'м³'
-            });
+        return askCreate.then(function (allowed) {
+          if (!allowed) {
+            return Promise.reject(new Error('Показание не сохранено: счётчик не создан.'));
+          }
+          var createdPromise = found
+            ? Promise.resolve(found.id)
+            : window.DB.add('meters', (function () {
+                var data = {
+                  name: parsed.data.title,
+                  type: meterTypeForCreate(parsed.data.type),
+                  unit: parsed.data.type === 'electricity' ? 'кВт·ч' : 'м³',
+                  initialValue: null
+                };
+                if (window.Family && window.Family.stampScope) {
+                  window.Family.stampScope(data, 'meters', false);
+                }
+                if (window.Properties && window.Properties.stamp) {
+                  window.Properties.stamp(data);
+                }
+                return data;
+              })());
 
-        return p.then(function (mRes) {
-          var mid = (typeof mRes === 'object' && mRes !== null) ? mRes.id : mRes;
-          return window.DB.add('meter_readings', {
-            meterId: Number(mid),
-            value: parsed.data.value,
-            date: new Date().toISOString().slice(0, 10)
+          return createdPromise.then(function (mRes) {
+            var mid = (typeof mRes === 'object' && mRes !== null) ? mRes.id : mRes;
+            var meterObj = found || { id: Number(mid), initialValue: null };
+            var prevValue = latestMeterValue(meterObj, readings);
+            // Буга 7731961: запрещаем показание меньше предыдущего (как в форме счётчика).
+            if (prevValue !== null && !isNaN(prevValue) && parsed.data.value < prevValue) {
+              return Promise.reject(new Error(
+                'Показание ' + parsed.data.value + ' меньше предыдущего (' + prevValue +
+                '). Сохранение отменено.'));
+            }
+            var readingData = {
+              meterId: Number(mid),
+              value: parsed.data.value,
+              date: localIsoDate(new Date())
+            };
+            if (window.Family && window.Family.stampScope) {
+              window.Family.stampScope(readingData, 'meter_readings', false);
+            }
+            return window.DB.add('meter_readings', readingData);
           });
         });
       });
@@ -166,8 +309,8 @@
       var item = Object.assign({
         title: parsed.data.title || 'Платёж',
         amount: parsed.data.amount || 0,
-        date: parsed.data.date || new Date().toISOString().slice(0, 10),
-        category: parsed.data.category || 'Прочее',
+        date: parsed.data.date || localIsoDate(new Date()),
+        category: parsed.data.category || 'Другое',
         status: 'pending'
       }, parsed.data);
       delete item.id;
@@ -245,9 +388,10 @@
       var parsed = parseQuickInput(val);
       if (parsed && previewWrap) {
         previewWrap.style.display = 'block';
-        previewWrap.innerHTML = '<div class="quick-add-preview">' +
-          '<span>✨ ' + parsed.previewText + '</span>' +
-          '<small style="color:var(--text-secondary);">' + (isPro() ? 'PRO' : 'Тест') + '</small>' +
+        var isErr = parsed.type === 'error';
+        previewWrap.innerHTML = '<div class="quick-add-preview"' + (isErr ? ' style="color:var(--color-error);"' : '') + '>' +
+          '<span>' + (isErr ? '⚠️ ' : '✨ ') + parsed.previewText + '</span>' +
+          (isErr ? '' : '<small style="color:var(--text-secondary);">' + (isPro() ? 'PRO' : 'Тест') + '</small>') +
           '</div>';
       }
     }, true);
@@ -280,6 +424,12 @@
 
       var parsed = parseQuickInput(val);
       if (!parsed) return;
+      if (parsed.type === 'error') {
+        var errMsg = parsed.previewText || 'Проверьте введённые данные';
+        if (window.VK && window.VK.notify) { window.VK.notify(errMsg, 'error', 4000); }
+        else { alert(errMsg); }
+        return;
+      }
 
       btn.disabled = true;
 
@@ -317,7 +467,9 @@
         }
       }).catch(function (err) {
         btn.disabled = false;
-        alert('Не удалось сохранить: ' + err.message);
+        var msg = (err && err.message) ? err.message : 'Не удалось сохранить';
+        if (window.VK && window.VK.notify) { window.VK.notify(msg, 'error', 4200); }
+        else { alert(msg); }
       });
     }, true);
 
@@ -361,17 +513,26 @@
 
       var insights = [];
       var today = new Date();
-      var nowYm = today.toISOString().slice(0, 7);
+      var todayIso = localIsoDate(today);
+      var nowYm = todayIso.slice(0, 7);
 
-      // Инсайт 1: Обязательные платежи недели
+      // Активный объект: инсайты не должны смешивать платежи разных квартир
+      if (window.Properties && window.Properties.filter) {
+        payments = window.Properties.filter(payments);
+        meters = window.Properties.filter(meters);
+      }
+
+      // Инсайт 1: Обязательные платежи до конца текущей недели (до воскресенья включительно)
       var weekSum = 0;
       var weekCount = 0;
-      var weekAhead = new Date(today.getTime() + 7 * 86400000).toISOString().slice(0, 10);
-      var todayIso = today.toISOString().slice(0, 10);
+      var dayOfWeek = today.getDay(); // 0 = воскресенье
+      var daysToSunday = dayOfWeek === 0 ? 0 : 7 - dayOfWeek;
+      var weekEnd = new Date(today.getFullYear(), today.getMonth(), today.getDate() + daysToSunday);
+      var weekEndIso = localIsoDate(weekEnd);
 
       for (var i = 0; i < payments.length; i++) {
         var p = payments[i];
-        if (p.status === 'pending' && p.date && p.date >= todayIso && p.date <= weekAhead) {
+        if (p.status === 'pending' && p.date && p.date >= todayIso && p.date <= weekEndIso) {
           weekSum += (p.amount || 0);
           weekCount++;
         }

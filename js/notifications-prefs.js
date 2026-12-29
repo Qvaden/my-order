@@ -31,6 +31,9 @@
   /** @const {string} ключ записи settings со настройками уведомлений */
   var SETTING_KEY = 'notifications';
 
+  /** Ключ VK Storage: настройки переживают очистку кеша (баг 7731841) */
+  var VK_KEY = 'myorder_notif_prefs';
+
   /** @const {number[]} сколько дней до срока считать напоминанием о документе */
   var LEAD_OPTIONS = [1, 3, 7, 14];
 
@@ -116,10 +119,32 @@
     return out;
   }
 
+  /** Читает настройки из облачного VK Storage (если доступно) */
+  function readCloud() {
+    if (!window.VK || typeof window.VK.storageGet !== 'function') {
+      return Promise.resolve(null);
+    }
+    return Promise.resolve(window.VK.storageGet(VK_KEY)).then(function (raw) {
+      if (!raw) { return null; }
+      try {
+        var parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' ? parsed : null;
+      } catch (e) { return null; }
+    }).catch(function () { return null; });
+  }
+
+  /** Сохраняет настройки в облачный VK Storage */
+  function writeCloud(next) {
+    if (!window.VK || typeof window.VK.storageSet !== 'function') { return; }
+    try {
+      Promise.resolve(window.VK.storageSet(VK_KEY, JSON.stringify(next))).catch(function () {});
+    } catch (e) { /* облако недоступно — локальные настройки продолжают работать */ }
+  }
+
   /**
    * Читает настройки из IndexedDB (идемпотентно: повторные вызовы ждут
-   * ту же загрузку). Ошибку считаем отсутствием настроек — приложение
-   * обязано работать и на пустых значениях по умолчанию.
+   * ту же загрузку). Если в IndexedDB пусто (например, после очистки кеша) —
+   * поднимает из VK Storage. Ошибку считаем отсутствием настроек.
    * @returns {Promise<Object>}
    */
   function load(options) {
@@ -133,9 +158,26 @@
         return window.DB.get('settings', SETTING_KEY);
       })
       .then(function (record) {
-        prefs = normalize(record && record.value);
-        loading = false;
-        return prefs;
+        if (record && record.value) {
+          prefs = normalize(record.value);
+          loading = false;
+          return prefs;
+        }
+        return readCloud().then(function (cloud) {
+          if (cloud) {
+            prefs = normalize(cloud);
+            if (window.DB && typeof window.DB.add === 'function') {
+              try {
+                Promise.resolve(window.DB.add('settings', { key: SETTING_KEY, value: prefs }))
+                  .catch(function () {});
+              } catch (e) {}
+            }
+          } else {
+            prefs = normalize(null);
+          }
+          loading = false;
+          return prefs;
+        });
       })
       .catch(function (err) {
         loading = false;
@@ -157,6 +199,7 @@
   function save(patch) {
     var next = normalize(Object.assign({}, prefs, patch || {}));
     prefs = next;
+    writeCloud(next);
 
     if (!window.DB || typeof window.DB.add !== 'function') {
       return Promise.resolve(next);

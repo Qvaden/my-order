@@ -30,13 +30,15 @@
    */
   var KNOWN_STORES = BACKUP_STORES.concat(['settings', 'families', 'custom_categories']);
 
-  /** Обязательные поля каждой записи */
+  /** Обязательные поля каждой записи. Сроки у документов и задач
+   *  необязательны: бессрочный документ и задача без даты создаются
+   *  штатно, значит и собственный экспорт обязан импортироваться (7732567). */
   var REQUIRED_FIELDS = {
     payments:       ['id', 'title', 'amount', 'date', 'category'],
     meters:         ['id', 'name', 'type'],
     meter_readings: ['id', 'meterId', 'value', 'date'],
-    documents:      ['id', 'name', 'expiryDate'],
-    tasks:          ['id', 'title', 'dueDate']
+    documents:      ['id', 'name'],
+    tasks:          ['id', 'title']
   };
 
   /* ================================================================
@@ -260,6 +262,9 @@
         if (includeSettings) {
           dump.settings = raw.settings || [];
           dump.custom_categories = raw.custom_categories || [];
+          if (window.NotifPrefs && window.NotifPrefs.get) {
+            dump.notifications = window.NotifPrefs.get();
+          }
           if (window.Personalization && window.Personalization.getExportPayload) {
             dump.personalization = window.Personalization.getExportPayload();
           }
@@ -401,12 +406,33 @@
     return window.DB.exportAll().then(function (snapshot) {
       return clearBackupStores().then(function () {
         return window.DB.importAll(safeData).then(function (stats) {
-          if (window.Personalization && (dump.personalization || dump.settings || dump.custom_categories)) {
-            return window.Personalization.importPersonalization(dump.personalization || dump).then(function () {
-              return stats;
-            });
+          var restoreTasks = [];
+
+          // Настройки уведомлений (баг 7731841): из нового поля notifications
+          // либо из legacy-записи settings.
+          var notifData = dump.notifications || null;
+          if (!notifData && Array.isArray(dump.settings)) {
+            for (var si = 0; si < dump.settings.length; si++) {
+              var srec = dump.settings[si];
+              if (srec && srec.key === 'notifications' && srec.value) {
+                notifData = srec.value;
+                break;
+              }
+            }
           }
-          return stats;
+          if (notifData && window.NotifPrefs && window.NotifPrefs.save) {
+            restoreTasks.push(Promise.resolve(window.NotifPrefs.save(notifData)).catch(function () {}));
+          }
+
+          if (window.Personalization && (dump.personalization || dump.settings || dump.custom_categories)) {
+            restoreTasks.push(Promise.resolve(
+              window.Personalization.importPersonalization(dump.personalization || dump)
+            ).catch(function () {}));
+          }
+
+          return Promise.all(restoreTasks).then(function () {
+            return stats;
+          });
         }).catch(function (err) {
           // Всё или ничего: вернули то, что было
           return restoreFromSnapshot(snapshot).then(function () {
@@ -2240,7 +2266,12 @@
 
     var formatError = window.Security.validatePin(pin);
     if (formatError) {
+      // Баг 7731946: после «Слишком простой PIN» поле и клетки очищаем,
+      // чтобы можно было сразу ввести другой PIN.
+      input.value = '';
+      try { input.dispatchEvent(new Event('input', { bubbles: true })); } catch (e) {}
       showStatus(el, 'pin', formatError, 'error');
+      try { input.focus(); } catch (e) {}
       return;
     }
 

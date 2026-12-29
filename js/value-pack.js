@@ -287,7 +287,9 @@
     var delta = Number(deltaValue) || 0;
     if (delta <= 0) { return 0; }
     var rate = getTariffForMeter(meter);
-    return Math.round(delta * rate * 100) / 100;
+    // Буга 7731906: 49.3 × 6.15 = 303.195 должно округляться до 303.20,
+    // а не 303.19 из-за двоичной погрешности 30319.499999999996.
+    return Math.round(delta * rate * 100 + 1e-6) / 100;
   }
 
   /**
@@ -343,7 +345,7 @@
     }
 
     return {
-      totalRub: Math.round(totalRub * 100) / 100,
+      totalRub: Math.round(totalRub * 100 + 1e-6) / 100,
       items: items
     };
   }
@@ -604,13 +606,24 @@
 
   function calcWarrantyExpiryIso(purchaseDateIso, warrantyMonths) {
     if (!purchaseDateIso) { return ''; }
-    var d = new Date(purchaseDateIso);
+    var parts = String(purchaseDateIso).split('-');
+    var y = Number(parts[0]);
+    var m = Number(parts[1]);
+    var day = Number(parts[2]);
+    if (!y || !m || !day) { return ''; }
+    var d = new Date(y, m - 1, day);
     if (isNaN(d.getTime())) { return ''; }
     var months = Math.max(1, Number(warrantyMonths) || 12);
-    d.setMonth(d.getMonth() + months);
-    return d.getFullYear() + '-' +
-           String(d.getMonth() + 1).padStart(2, '0') + '-' +
-           String(d.getDate()).padStart(2, '0');
+    // Буга 7731861: 31.08 + 6 мес. не должно превращаться в 03.03.
+    // Переходим в целевой месяц и ограничиваем число последним днём месяца.
+    var targetMonthIndex = (m - 1) + months;
+    var targetYear = y + Math.floor(targetMonthIndex / 12);
+    var targetMonth = targetMonthIndex % 12;
+    var daysInTarget = new Date(targetYear, targetMonth + 1, 0).getDate();
+    var result = new Date(targetYear, targetMonth, Math.min(day, daysInTarget));
+    return result.getFullYear() + '-' +
+           String(result.getMonth() + 1).padStart(2, '0') + '-' +
+           String(result.getDate()).padStart(2, '0');
   }
 
   function getWarrantyDaysLeft(expiryIso) {
@@ -677,7 +690,6 @@
     var activeCount = 0;
 
     var cardsHtml = list.map(function (w) {
-      totalValueRub += Number(w.priceRub) || 0;
       var days = getWarrantyDaysLeft(w.expiryDate);
       var statusCls = 'status-badge--active status-badge--ok';
       var statusText = 'На гарантии · ещё ' + days + ' дн.';
@@ -687,10 +699,12 @@
         statusText = 'Гарантия истекла';
       } else if (days <= 30) {
         activeCount++;
+        totalValueRub += Number(w.priceRub) || 0;
         statusCls = 'status-badge--expiring status-badge--warn';
         statusText = 'Истекает через ' + days + ' дн.';
       } else {
         activeCount++;
+        totalValueRub += Number(w.priceRub) || 0;
       }
 
       return '<div class="warranty-item-card" data-warranty-id="' + w.id + '">' +
@@ -823,8 +837,10 @@
     for (var i = 0; i < list.length; i++) {
       var p = list[i];
       if (!p) { continue; }
+      var frequency = String(p.frequency || '');
       var isSubCategory = String(p.category || '') === 'Подписки';
-      var isRecurringService = Boolean(p.recurring) && String(p.category || '') !== 'ЖКХ';
+      var isRecurringService = (Boolean(p.recurring) || (frequency && frequency !== 'once')) &&
+        String(p.category || '') !== 'ЖКХ';
 
       if (!isSubCategory && !isRecurringService) { continue; }
 
@@ -838,7 +854,8 @@
           amount: amt,
           date: p.date,
           status: p.status,
-          category: p.category || 'Подписки'
+          category: p.category || 'Подписки',
+          frequency: frequency || 'monthly'
         };
       }
 
@@ -862,15 +879,19 @@
     Object.keys(seenByTitle).forEach(function (k) {
       var item = seenByTitle[k];
       subs.push(item);
-      monthlyKopecks += item.amount;
+      // Буга 7731988: ежеквартальный платёж — это 1/3 суммы в месяц,
+      // ежегодный — 1/12. Раньше любой повтор считался ежемесячным.
+      var divisor = item.frequency === 'quarterly' ? 3 : (item.frequency === 'yearly' ? 12 : 1);
+      item.monthlyKopecks = item.amount / divisor;
+      monthlyKopecks += item.monthlyKopecks;
     });
 
     subs.sort(function (a, b) { return b.amount - a.amount; });
 
     return {
       count: subs.length,
-      monthlyKopecks: monthlyKopecks,
-      yearlyKopecks: monthlyKopecks * 12,
+      monthlyKopecks: Math.round(monthlyKopecks),
+      yearlyKopecks: Math.round(monthlyKopecks * 12),
       subscriptions: subs,
       upcomingSoon: upcomingSoon
     };
@@ -946,11 +967,11 @@
       if (data.title) { current.title = String(data.title).trim(); }
       if (data.targetRub !== undefined) {
         var t = parseFloat(String(data.targetRub).replace(',', '.'));
-        if (!isNaN(t) && t >= 100) { current.targetRub = Math.round(t); }
+        if (!isNaN(t) && t >= 100) { current.targetRub = Math.round(t * 100) / 100; }
       }
       if (data.currentRub !== undefined) {
         var c = parseFloat(String(data.currentRub).replace(',', '.'));
-        if (!isNaN(c) && c >= 0) { current.currentRub = Math.round(c); }
+        if (!isNaN(c) && c >= 0) { current.currentRub = Math.round(c * 100) / 100; }
       }
       if (data.targetDate !== undefined) {
         current.targetDate = String(data.targetDate || '');

@@ -274,9 +274,34 @@
       var delBtn = e.target.closest('[data-property-del]');
       if (delBtn) {
         var delId = delBtn.getAttribute('data-property-del');
-        if (confirm('Удалить этот объект недвижимости из списка?')) {
+        var delItem = null;
+        var allItems = getList();
+        for (var di = 0; di < allItems.length; di++) {
+          if (allItems[di].id === delId) { delItem = allItems[di]; break; }
+        }
+        var confirmMessage = 'Удалить объект «' + (delItem ? delItem.title : '') + '» из списка?';
+        // window.confirm внутри iframe VK на iOS не показывается и молча
+        // возвращает false — кнопка выглядела нерабочей (баг 7731873).
+        var finishDelete = function () {
           deleteProperty(delId);
           close();
+        };
+        var bridge = window.vkBridge;
+        if (bridge && typeof bridge.send === 'function') {
+          bridge.send('VKWebAppShowConfirm', { title: 'Удаление объекта', message: confirmMessage })
+            .then(function (res) {
+              if (res && res.result === false) { return; }
+              finishDelete();
+            })
+            .catch(function () {
+              if (typeof window.confirm !== 'function' || window.confirm(confirmMessage)) {
+                finishDelete();
+              }
+            });
+          return;
+        }
+        if (typeof window.confirm !== 'function' || window.confirm(confirmMessage)) {
+          finishDelete();
         }
         return;
       }

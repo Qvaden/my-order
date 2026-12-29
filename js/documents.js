@@ -177,6 +177,27 @@
   }
 
   /**
+   * Строгая проверка даты ISO 8601 (YYYY-MM-DD): четыре цифры года,
+   * существующий месяц и день. Нужна, чтобы отсечь «111111-11-11»
+   * и технические ошибки парсинга (баг 7731918).
+   * @param {*} value
+   * @returns {boolean}
+   */
+  function isValidIsoDate(value) {
+    if (typeof value !== 'string') { return false; }
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+    if (!m) { return false; }
+    var year = Number(m[1]);
+    var month = Number(m[2]);
+    var day = Number(m[3]);
+    if (month < 1 || month > 12 || day < 1 || day > 31) { return false; }
+    var check = new Date(year, month - 1, day);
+    return check.getFullYear() === year &&
+      check.getMonth() === month - 1 &&
+      check.getDate() === day;
+  }
+
+  /**
    * Статус документа (вычисляется на лету, пороги фиксированы ТЗ: 30 / 7).
    * @param {string|null} expiryDate
    * @param {number} [reminderDays] — используется только для баннера, не для статуса
@@ -231,6 +252,35 @@
     return v;
   }
 
+  /** Сохранённое значение reminderDays для формы (0 — «Не напоминать») */
+  function storedReminderDays(doc) {
+    var raw = doc && doc.reminderDays;
+    if (raw === 0 || raw === '0') { return 0; }
+    var v = Number(raw);
+    if (!v || isNaN(v)) { return DEFAULT_REMINDER; }
+    return v;
+  }
+
+  /** Порог напоминания для баннера: null, если напоминать не нужно (0) */
+  function reminderThreshold(doc, fallback) {
+    var raw = doc && doc.reminderDays;
+    var hasValue = raw !== undefined && raw !== null && raw !== '' && !isNaN(Number(raw));
+    if (hasValue) {
+      var v = Number(raw);
+      return v === 0 ? null : (v > 0 ? v : (fallback || DEFAULT_REMINDER));
+    }
+    return fallback || DEFAULT_REMINDER;
+  }
+
+  /** Документ попадает в «истекают скоро» (тот же порог, что у баннера) */
+  function isExpiringSoon(doc, fallback) {
+    if (!doc || !doc.expiryDate) { return false; }
+    var d = getDaysUntil(doc.expiryDate);
+    if (d < 0) { return false; }
+    var threshold = reminderThreshold(doc, fallback);
+    return threshold !== null && d <= threshold;
+  }
+
   /* ================================================================
      4. РАБОТА С ДАННЫМИ
      ================================================================ */
@@ -260,16 +310,8 @@
     var result = [];
     for (var i = 0; i < documents.length; i++) {
       var doc = documents[i];
-      if (!doc.expiryDate) { continue; }
-      var d = getDaysUntil(doc.expiryDate);
-      // d === 0 (истекает сегодня) обязан попадать в список: getStatus
-      // относит его к «expiring», а раньше он выпадал и из этого списка,
-      // и из getExpired (d < 0) — предупреждение не показывалось вовсе.
-      if (d < 0) { continue; }
-      var threshold = reminderFor(doc) || cap;
-      if (threshold > 0 && d <= threshold) {
-        result.push({ doc: doc, days: d });
-      }
+      if (!isExpiringSoon(doc, cap)) { continue; }
+      result.push({ doc: doc, days: getDaysUntil(doc.expiryDate) });
     }
     result.sort(function (a, b) { return a.days - b.days; });
     return result;
@@ -297,12 +339,26 @@
   function visibleDocuments() {
     var list = documents.slice();
 
+    if (window.Properties && window.Properties.filter) {
+      list = window.Properties.filter(list);
+    }
+
     if (window.FamilyUI) {
       list = list.filter(function (d) { return !window.FamilyUI.isHidden(d); });
     }
 
     if (activeFilter !== 'all') {
       list = list.filter(function (d) {
+        if (activeFilter === 'expired') {
+          return Boolean(d.expiryDate) && getDaysUntil(d.expiryDate) < 0;
+        }
+        if (activeFilter === 'expiring') {
+          return isExpiringSoon(d, DEFAULT_REMINDER);
+        }
+        if (activeFilter === 'active') {
+          if (isExpiringSoon(d, DEFAULT_REMINDER)) { return false; }
+          return !(d.expiryDate && getDaysUntil(d.expiryDate) < 0);
+        }
         return getStatus(d.expiryDate, d.reminderDays).status === activeFilter;
       });
     }
@@ -664,7 +720,7 @@
    */
   function formHtml(doc) {
     var isNew = !doc;
-    var reminder = isNew ? DEFAULT_REMINDER : reminderFor(doc);
+    var reminder = isNew ? DEFAULT_REMINDER : storedReminderDays(doc);
 
     return '' +
       '<h2 class="modal-content__title">' + (isNew ? 'Новый документ' : 'Редактировать документ') + '</h2>' +
@@ -812,14 +868,14 @@
       fail('name', 'Не длиннее 100 символов');
     }
 
-    if (issuedDate && isNaN(new Date(issuedDate).getTime())) {
-      fail('issuedDate', 'Некорректная дата выдачи');
+    if (issuedDate && !isValidIsoDate(issuedDate)) {
+      fail('issuedDate', 'Укажите корректную дату выдачи в формате ГГГГ-ММ-ДД');
     }
 
     if (expiryDate) {
-      if (isNaN(new Date(expiryDate).getTime())) {
-        fail('expiryDate', 'Некорректная дата окончания');
-      } else if (issuedDate && expiryDate < issuedDate) {
+      if (!isValidIsoDate(expiryDate)) {
+        fail('expiryDate', 'Укажите корректную дату окончания в формате ГГГГ-ММ-ДД');
+      } else if (issuedDate && isValidIsoDate(issuedDate) && expiryDate < issuedDate) {
         fail('expiryDate', 'Дата окончания не может быть раньше даты выдачи');
       }
     }
@@ -857,6 +913,9 @@
 
     if (window.Family && window.Family.stampScope) {
       window.Family.stampScope(data, STORE, Boolean(editingId));
+    }
+    if (window.Properties && window.Properties.stamp) {
+      window.Properties.stamp(data);
     }
 
     var op = editingId
