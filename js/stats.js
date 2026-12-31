@@ -513,7 +513,7 @@
     if (!docs || docs.length === 0) return '';
 
     var html = '<div class="stats-section">' +
-      '<h2 class="stats-section__title">Ближайшие истечения</h2>' +
+      '<h2 class="stats-section__title">Скоро истекают сроки</h2>' +
       '<div class="stats-docs">';
 
     for (var i = 0; i < docs.length; i++) {

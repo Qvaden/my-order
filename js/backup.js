@@ -274,9 +274,30 @@
         for (var i = 0; i < BACKUP_STORES.length; i++) {
           dump.data[BACKUP_STORES[i]] = raw[BACKUP_STORES[i]] || [];
         }
+        // Пользовательские данные всегда в бэкапе, независимо от переключателя
+        // «Включить настройки и оформление» (7733816, 7733810).
+        dump.custom_categories = raw.custom_categories || [];
+        dump.families = raw.families || [];
+        var ud = {};
+        var udMap = {
+          properties: 'myorder_properties_list',
+          activePropertyId: 'myorder_active_property_id',
+          paymentBankRequisites: 'myorder_payment_bank_requisites',
+          defaultBankRequisites: 'myorder_default_bank_requisites',
+          savingsGoal: 'myorder_savings_goal',
+          warranties: 'myorder_warranties',
+          tariffs: 'myorder_tariffs'
+        };
+        Object.keys(udMap).forEach(function (field) {
+          var val = null;
+          try { val = localStorage.getItem(udMap[field]); } catch (e) {}
+          if (val !== null && val !== undefined) {
+            try { ud[field] = JSON.parse(val); } catch (e) { ud[field] = val; }
+          }
+        });
+        dump.userData = ud;
         if (includeSettings) {
           dump.settings = raw.settings || [];
-          dump.custom_categories = raw.custom_categories || [];
           if (window.NotifPrefs && window.NotifPrefs.get) {
             dump.notifications = window.NotifPrefs.get();
           }
@@ -450,6 +471,39 @@
         return window.DB.importAll(safeData).then(function (stats) {
           var restoreTasks = [];
 
+          // Семьи и свои категории (7733810, 7733816)
+          if (Array.isArray(dump.families)) {
+            restoreTasks.push(
+              window.DB.clear('families', true).catch(function () {}).then(function () {
+                return Promise.all(dump.families.map(function (fam) {
+                  var rec = sanitizeImportedRecord(fam);
+                  return window.DB.add('families', rec).catch(function () {});
+                }));
+              })
+            );
+          }
+
+          // Данные, хранящиеся в localStorage (объекты, реквизиты, копилка,
+          // гарантии, тарифы) — восстанавливаем всегда (7733816, 7733810).
+          if (dump.userData && typeof dump.userData === 'object') {
+            var lsMap = {
+              properties: 'myorder_properties_list',
+              activePropertyId: 'myorder_active_property_id',
+              paymentBankRequisites: 'myorder_payment_bank_requisites',
+              defaultBankRequisites: 'myorder_default_bank_requisites',
+              savingsGoal: 'myorder_savings_goal',
+              warranties: 'myorder_warranties',
+              tariffs: 'myorder_tariffs'
+            };
+            Object.keys(lsMap).forEach(function (field) {
+              if (dump.userData[field] === undefined || dump.userData[field] === null) { return; }
+              try {
+                var v = dump.userData[field];
+                localStorage.setItem(lsMap[field], typeof v === 'string' ? v : JSON.stringify(v));
+              } catch (e) {}
+            });
+          }
+
           // Настройки уведомлений (баг 7731841): из нового поля notifications
           // либо из legacy-записи settings.
           var notifData = dump.notifications || null;
@@ -494,10 +548,15 @@
    */
   function restoreFromSnapshot(snapshot) {
     var onlyData = {};
-    for (var i = 0; i < BACKUP_STORES.length; i++) {
-      onlyData[BACKUP_STORES[i]] = snapshot[BACKUP_STORES[i]] || [];
+    var all = BACKUP_STORES.concat(['families', 'custom_categories']);
+    for (var i = 0; i < all.length; i++) {
+      onlyData[all[i]] = snapshot[all[i]] || [];
     }
     return clearBackupStores().then(function () {
+      return Promise.all(['families', 'custom_categories'].map(function (s) {
+        return window.DB.clear(s, true).catch(function () {});
+      }));
+    }).then(function () {
       return window.DB.importAll(onlyData);
     });
   }
@@ -635,8 +694,8 @@
         '<p class="backup-security__text">' + whereText + '</p>' +
         '<p class="backup-security__text">' + warnText + '</p>' +
         '<p class="backup-security__text" style="margin-top:8px;">' +
-          '<a href="privacy.html" target="_blank" rel="noopener noreferrer">Политика конфиденциальности</a> · ' +
-          '<a href="terms.html" target="_blank" rel="noopener noreferrer">Пользовательское соглашение</a>' +
+          '<a class="backup-link" href="privacy.html" target="_blank" rel="noopener noreferrer">Политика конфиденциальности</a> · ' +
+          '<a class="backup-link" href="terms.html" target="_blank" rel="noopener noreferrer">Пользовательское соглашение</a>' +
         '</p>' +
       '</div>' +
     '</div>';
@@ -844,6 +903,7 @@
                 '<span class="backup-pin__active-sub">Приложение надёжно защищено</span>' +
               '</div>' +
             '</div>' +
+            '<button type="button" class="btn btn--secondary w-full" data-backup-action="pin-recovery" style="margin-bottom:var(--space-2);">Новый код восстановления</button>' +
             '<button type="button" class="btn btn--secondary w-full" data-backup-action="pin-remove">Снять PIN</button>'
           : '<div class="backup-pin__container">' +
               '<div class="backup-pin__display" id="backup-pin-display" role="button" tabindex="0" aria-label="Ввести 4 цифры PIN">' +
@@ -863,11 +923,14 @@
                 '<span>Установить PIN</span>' +
               '</button>' +
             '</div>') +
-        (window.Security && window.Security.recoveryHint()
-          ? '<p class="backup-section__hint backup-pin__recovery">Восстановление: VK ID ••••' +
-              esc(String(window.Security.recoveryHint()).slice(-4)) + '</p>'
-          : '<p class="backup-section__hint backup-pin__recovery">Привяжите приложение к аккаунту ВКонтакте,' +
-              ' чтобы PIN можно было восстановить.</p>') +
+        (set
+          ? (window.Security && window.Security.hasRecovery && window.Security.hasRecovery()
+              ? '<p class="backup-section__hint backup-pin__recovery">Код восстановления создан при установке PIN. ' +
+                  'Храните его в надёжном месте — по нему можно сбросить забытый PIN.</p>'
+              : '<p class="backup-section__hint backup-pin__recovery">Код восстановления ещё не создан. ' +
+                  'Нажмите «Новый код восстановления» и сохраните его.</p>')
+          : '<p class="backup-section__hint backup-pin__recovery">При установке PIN вы получите код восстановления — ' +
+              'сохраните его, чтобы сбросить забытый PIN.</p>') +
         '<div class="backup-status" data-backup-status="pin"></div>' +
       '</div>';
   }
@@ -1301,11 +1364,12 @@
     var layoutItemsHtml = layout.map(function (item, idx) {
       var isFirst = idx === 0;
       var isLast = idx === layout.length - 1;
-      return '<div class="home-layout-item' + (item.locked ? ' home-layout-item--locked' : '') + '" data-layout-block="' + item.id + '">' +
+      var safeId = esc(String(item.id || ''));
+      return '<div class="home-layout-item' + (item.locked ? ' home-layout-item--locked' : '') + '" data-layout-block="' + safeId + '">' +
         '<div class="home-layout-item__info">' +
           '<label class="switch" style="margin:0;"' +
             (item.locked ? ' title="Обязательный блок — всегда отображается" aria-disabled="true"' : '') + '>' +
-            '<input type="checkbox" data-layout-toggle="' + item.id + '"' +
+            '<input type="checkbox" data-layout-toggle="' + safeId + '"' +
               (item.visible ? ' checked' : '') +
               (item.locked ? ' disabled' : '') + '>' +
             '<span class="switch__track" aria-hidden="true"></span>' +
@@ -1313,9 +1377,9 @@
           '<span>' + esc(item.title) + (item.locked ? ' (всегда) <span class="home-layout-item__lock" aria-hidden="true" title="Обязательный блок">🔒</span>' : '') + '</span>' +
         '</div>' +
         '<div class="home-layout-item__actions">' +
-          '<button type="button" class="layout-order-btn" data-layout-move="up" data-block-id="' + item.id + '"' +
+          '<button type="button" class="layout-order-btn" data-layout-move="up" data-block-id="' + safeId + '"' +
             (isFirst ? ' disabled' : '') + ' aria-label="Поднять выше">▲</button>' +
-          '<button type="button" class="layout-order-btn" data-layout-move="down" data-block-id="' + item.id + '"' +
+          '<button type="button" class="layout-order-btn" data-layout-move="down" data-block-id="' + safeId + '"' +
             (isLast ? ' disabled' : '') + ' aria-label="Опустить ниже">▼</button>' +
         '</div>' +
       '</div>';
@@ -1404,16 +1468,16 @@
       listHtml = '<div class="custom-categories-list">' +
         cats.map(function (c) {
           var typeLabel = c.type === 'payment' ? 'Платежи' : (c.type === 'task' ? 'Дела' : 'Все');
-          var bg = c.color || '#DBEAFE';
+          var bg = /^#[0-9a-fA-F]{3,8}$/.test(String(c.color || '')) ? c.color : '#DBEAFE';
           var fg = p ? p.getCategoryColors(c.name).fg : '#0F172A';
           return '<div class="custom-category-row">' +
             '<div style="display:flex;align-items:center;gap:var(--space-2);">' +
               '<span class="custom-category-tag" style="background:' + bg + ';color:' + fg + ';">' +
-                (c.icon ? c.icon + ' ' : '') + esc(c.name) +
+                (c.icon ? esc(c.icon) + ' ' : '') + esc(c.name) +
               '</span>' +
               '<span style="font-size:11px;color:var(--color-text-secondary);">' + typeLabel + '</span>' +
             '</div>' +
-            '<button type="button" class="icon-btn" data-cat-delete="' + c.id + '" data-cat-name="' + esc(c.name) + '" aria-label="Удалить категорию">' +
+            '<button type="button" class="icon-btn" data-cat-delete="' + esc(c.id) + '" data-cat-name="' + esc(c.name) + '" aria-label="Удалить категорию">' +
               '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">' +
                 '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>' +
               '</svg>' +
@@ -1866,6 +1930,7 @@
       'cloud-forget': handleCloudForget,
       'pin-set': handlePinSet,
       'pin-remove': handlePinRemove,
+      'pin-recovery': handlePinRecovery,
       'pdf-report': handlePdfReport,
       'pdf-print': handlePdfPrint,
       'csv-export': handleCsvExport,
@@ -2142,7 +2207,7 @@
   function remindLabel(res) {
     var n = res.items ? res.items.length : 0;
     var rest = res.left > 0 ? ' Ещё ' + res.left + ' ' + plural(res.left, 'срок', 'срока', 'сроков') + ' — при следующей проверке.' : '';
-    if (res.reason === 'permission') { return 'Показали баннер: ' + n + ' ' + plural(n, 'срок', 'срока', 'сроков') + '.' + rest; }
+    if (res.reason === 'permission') { return 'Показано напоминание в приложении: ' + n + ' ' + plural(n, 'срок', 'срока', 'сроков') + '.' + rest; }
     if (res.reason === 'notification-blocked') { return 'Уведомления не прошли — показываем внутри приложения.' + rest; }
     return 'Уведомлений отправлено: ' + res.shown + ' из ' + n + '.' + rest;
   }
@@ -2460,9 +2525,7 @@
     // Контрольный повторный ввод обязателен (отчёт VK Testers 7731958).
     openModal('<h2 class="modal-content__title">Закрыть данные PIN-кодом?</h2>' +
       '<p class="modal-content__text">При следующем запуске приложение попросит ' +
-      'PIN из 4 цифр. ' + (recoveryAvailable()
-        ? 'Доступ можно будет восстановить по вашему VK ID.'
-        : 'Восстановление по VK ID будет недоступен — запомните PIN.') + '</p>' +
+      'PIN из 4 цифр. После установки вы получите код восстановления — сохраните его в надёжном месте.</p>' +
       '<div class="form-group" style="margin-top:12px;">' +
         '<label class="form-label" for="backup-pin-repeat">Повторите PIN</label>' +
         '<input class="input" type="password" inputmode="numeric" pattern="[0-9]*"' +
@@ -2512,7 +2575,10 @@
               return;
             }
             input.value = '';
-            refreshWithStatus('pin', res.message, 'ok');
+            close();
+            showRecoveryCodeModal(res.recoveryCode, function () {
+              refreshWithStatus('pin', res.message, 'ok');
+            });
           }).catch(function (err) {
             showStatus(el, 'pin', 'Ошибка: ' + err.message, 'error');
           }).finally(function () {
@@ -2522,9 +2588,74 @@
       });
   }
 
-  /** @returns {boolean} есть ли VK ID для восстановления PIN */
-  function recoveryAvailable() {
-    return Boolean(window.Security && window.Security.recoveryHint && window.Security.recoveryHint());
+  /**
+   * Показывает код восстановления один раз (7733382).
+   * @param {string} code
+   * @param {Function} [onDone]
+   */
+  function showRecoveryCodeModal(code, onDone) {
+    if (!code) { if (onDone) { onDone(); } return; }
+    openModal('<h2 class="modal-content__title">Код восстановления PIN</h2>' +
+      '<p class="modal-content__text">Сохраните этот код в надёжном месте. Он показывается один раз ' +
+      'и нужен, если вы забудете PIN. Без кода восстановить доступ нельзя.</p>' +
+      '<div class="backup-pin__code" style="font-size:22px;font-weight:700;letter-spacing:2px;text-align:center;' +
+        'padding:14px;margin:12px 0;border-radius:12px;background:var(--color-background);">' +
+        esc(String(code)) + '</div>' +
+      '<button type="button" class="btn btn--primary w-full" data-backup-confirm="pin-code-done">Я сохранил код</button>',
+      function (card, close) {
+        card.querySelector('[data-backup-confirm="pin-code-done"]').addEventListener('click', function () {
+          close();
+          if (onDone) { onDone(); }
+        });
+      });
+  }
+
+  /** Создаёт новый код восстановления (требует текущий PIN). */
+  function handlePinRecovery() {
+    var el = getAppEl();
+    if (!el) return;
+    if (!isPro()) { denyPro(el, 'pin'); return; }
+    if (!window.Security || !window.Security.regenerateRecovery) { return; }
+    openModal('<h2 class="modal-content__title">Новый код восстановления</h2>' +
+      '<p class="modal-content__text">Введите текущий PIN. Старый код восстановления перестанет действовать.</p>' +
+      '<input class="input" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4"' +
+        ' placeholder="Текущий PIN" data-backup-input="pin-for-recovery" aria-label="Текущий PIN" autocomplete="off">' +
+      '<div class="backup-status" data-backup-status="pin-for-recovery"></div>' +
+      '<div class="flex gap-3 mt-4">' +
+        '<button type="button" class="btn btn--secondary" style="flex:1" data-backup-confirm="cancel">Отмена</button>' +
+        '<button type="button" class="btn btn--primary" style="flex:1" data-backup-confirm="run">Создать код</button>' +
+      '</div>',
+      function (card, close) {
+        var input = card.querySelector('[data-backup-input="pin-for-recovery"]');
+        var statusEl = card.querySelector('[data-backup-status="pin-for-recovery"]');
+        input.addEventListener('input', function () {
+          input.value = String(input.value || '').replace(/\D/g, '').slice(0, 4);
+        });
+        card.querySelector('[data-backup-confirm="cancel"]').addEventListener('click', close);
+        card.querySelector('[data-backup-confirm="run"]').addEventListener('click', function () {
+          var btn = this;
+          btn.disabled = true;
+          btn.textContent = 'Проверяем…';
+          window.Security.regenerateRecovery(String(input.value || '')).then(function (res) {
+            if (!res.ok) {
+              statusEl.textContent = res.message;
+              statusEl.className = 'backup-status backup-status--error';
+              btn.disabled = false;
+              btn.textContent = 'Создать код';
+              return;
+            }
+            close();
+            showRecoveryCodeModal(res.recoveryCode, function () {
+              refreshWithStatus('pin', res.message, 'ok');
+            });
+          }).catch(function (err) {
+            statusEl.textContent = 'Ошибка: ' + err.message;
+            statusEl.className = 'backup-status backup-status--error';
+            btn.disabled = false;
+            btn.textContent = 'Создать код';
+          });
+        });
+      });
   }
 
   function handlePinRemove() {

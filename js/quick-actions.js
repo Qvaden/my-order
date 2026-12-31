@@ -44,8 +44,8 @@
     },
     {
       id: 'task',
-      label: 'Поставить дело',
-      hint: 'Со сроком',
+      label: 'Запланировать событие',
+      hint: 'Дата и напоминание',
       icon: '✅',
       run: function () { openForm('tasks'); }
     },

@@ -415,7 +415,7 @@
     return Promise.resolve()
       .then(function () { return bridge.send('VKWebAppStorageGet', { keys: [String(key)] }); })
       .then(function (res) {
-        var items = (res && res.items) || [];
+        var items = (res && (res.keys || res.items)) || [];
         for (var i = 0; i < items.length; i++) {
           if (items[i] && items[i].key === String(key)) {
             return typeof items[i].value === 'string' ? items[i].value : null;

@@ -261,6 +261,33 @@
      ================================================================ */
 
   /**
+   * Приводит роли участников к единственному админу (adminUserId).
+   * Защищает от подмены role в JSON/IndexedDB (7733817): участник не может
+   * назначить себя администратором, просто поправив поле role.
+   * @param {Array} members
+   * @param {string} adminId
+   * @returns {Array}
+   */
+  function normalizeMembers(members, adminId) {
+    var out = [];
+    var seen = {};
+    (Array.isArray(members) ? members : []).forEach(function (m) {
+      if (!m || !m.userId || seen[m.userId]) { return; }
+      seen[m.userId] = true;
+      out.push({
+        userId: String(m.userId),
+        role: String(m.userId) === String(adminId) ? 'admin' : 'member',
+        name: String(m.name || 'Участник').replace(/[<>]/g, '').slice(0, 60),
+        joinedAt: m.joinedAt || ''
+      });
+    });
+    if (adminId && !seen[String(adminId)]) {
+      out.unshift({ userId: String(adminId), role: 'admin', name: 'Администратор', joinedAt: '' });
+    }
+    return out;
+  }
+
+  /**
    * Активная семья: запись из store `families` по settings.activeFamilyId.
    * Кэшируется на сессию и сбрасывается при любой смене состава.
    * @param {boolean} [force] — прочитать заново
@@ -277,6 +304,11 @@
           // запись семьи удалена, а ссылка осталась — чиним молча
           activeCache = null;
           return writeSetting(SET_ACTIVE, null).then(function () { return null; });
+        }
+        var normalized = normalizeMembers(fam.members, fam.adminUserId);
+        if (JSON.stringify(normalized) !== JSON.stringify(fam.members || [])) {
+          fam.members = normalized;
+          window.DB.update('families', fam.id, { members: normalized }).catch(function () {});
         }
         activeCache = fam;
         return fam;
@@ -431,13 +463,33 @@
     params.set('key', family.sharedDataKey);
     params.set('from', family.adminUserId);
     params.set('name', family.name);
+    // 7733821: приглашение живёт 72 часа
+    params.set('exp', String(Date.now() + 72 * 60 * 60 * 1000));
 
-    // 7733349: в кросс-доменном iframe VK у получателя нет общего файла
-    // админа, поэтому небольшой снимок кладём в саму ссылку. Большой
-    // снимок не влезает в hash — тогда ссылка идёт отдельно от файла.
+    // 7733821: в ссылку кладём только метаданные семьи, без её записей
+    // и без полного состава. Данные администратора не утекают в Base64.
     if (snapshot && looksLikeFamilySnapshot(snapshot)) {
       try {
-        var encoded = encodeInviteSnapshot(snapshot);
+        var adminMember = (snapshot.members || []).filter(function (m) {
+          return m && m.userId === family.adminUserId;
+        }).map(function (m) {
+          return { userId: m.userId, role: 'admin', name: m.name || '', joinedAt: m.joinedAt || '' };
+        });
+        var safeSnap = {
+          kind: 'myorder-family',
+          version: 1,
+          family: {
+            id: family.id,
+            sharedDataKey: family.sharedDataKey,
+            name: family.name,
+            adminUserId: family.adminUserId
+          },
+          members: adminMember,
+          data: {},
+          tombstones: {},
+          updatedAt: new Date().toISOString()
+        };
+        var encoded = encodeInviteSnapshot(safeSnap);
         if (encoded && encoded.length <= INVITE_SNAP_LIMIT) {
           params.set('snap', encoded);
         }
@@ -490,7 +542,11 @@
       }
     }
 
-    return { key: key, from: params.get('from') || '', name: params.get('name') || '', snap: snap };
+    var exp = Number(params.get('exp') || 0);
+    var expired = Boolean(exp && Date.now() > exp);
+
+    return { key: key, from: params.get('from') || '', name: params.get('name') || '',
+      snap: snap, exp: exp || 0, expired: expired };
   }
 
   /* ---------- Ожидающее приглашение и возврат после выхода ---------- */
@@ -1411,7 +1467,11 @@
     var direct = (options.snap && looksLikeFamilySnapshot(options.snap) &&
       (!options.snap.family.sharedDataKey || options.snap.family.sharedDataKey === key))
       ? options.snap : null;
-    var payloadPromise = direct ? Promise.resolve(direct) : transportRead(key);
+    // 7733550: сначала пробуем прочитать актуальный общий файл (там полный
+    // состав семьи), и только если его нет — используем снимок из ссылки.
+    var payloadPromise = transportRead(key).then(function (remote) {
+      return remote && looksLikeFamilySnapshot(remote) ? remote : direct;
+    }).catch(function () { return direct; });
 
     return payloadPromise.then(function (payload) {
       if (!looksLikeFamilySnapshot(payload)) {
@@ -1437,7 +1497,7 @@
         sharedDataKey: payload.family.sharedDataKey,
         name: payload.family.name,
         adminUserId: payload.family.adminUserId,
-        members: payload.members || [],
+        members: normalizeMembers(payload.members, payload.family.adminUserId),
         createdAt: payload.family.createdAt || payload.updatedAt,
         updatedAt: payload.updatedAt
       };
@@ -1497,28 +1557,92 @@
       return Promise.resolve(true);
     }
 
-    return joinByKey(invite.key, { invitedBy: invite.from, snap: invite.snap }).then(function (res) {
-      if (res.ok) {
-        clearPendingInvite();
-        toast(res.message, 'success');
+    if (invite.expired) {
+      cleanInviteUrl('backup');
+      toast('Срок действия приглашения истёк. Попросите администратора создать новую ссылку.', 'error');
+      return Promise.resolve(true);
+    }
+
+    // 7734688: до явного согласия ничего не пишем в базу и не переключаем
+    // семью. Показываем, кто и куда приглашает.
+    return confirmJoinInvite(invite).then(function (accepted) {
+      if (!accepted) {
         cleanInviteUrl('backup');
-        if (window.App) {
-          if (window.App.renderSection) { window.App.renderSection('backup'); }
-          else if (window.App.navigate) { window.App.navigate('backup'); }
-        }
-      } else if (res.needsFile) {
-        // 7733349: ссылка без снимка — не тупиковая ошибка, а ожидание файла.
-        setPendingInvite(invite);
-        cleanInviteUrl('backup');
-        if (window.App) {
-          if (window.App.renderSection) { window.App.renderSection('backup'); }
-          else if (window.App.navigate) { window.App.navigate('backup'); }
-        }
-        toast(res.message, 'info');
-      } else {
-        toast(res.message, 'error');
+        toast('Вступление в семью отменено.', 'info');
+        return true;
       }
-      return true;
+      return joinByKey(invite.key, { invitedBy: invite.from, snap: invite.snap }).then(function (res) {
+        if (res.ok) {
+          clearPendingInvite();
+          toast(res.message, 'success');
+          cleanInviteUrl('backup');
+          if (window.App) {
+            if (window.App.renderSection) { window.App.renderSection('backup'); }
+            else if (window.App.navigate) { window.App.navigate('backup'); }
+          }
+        } else if (res.needsFile) {
+          // 7733349: ссылка без снимка — не тупиковая ошибка, а ожидание файла.
+          setPendingInvite(invite);
+          cleanInviteUrl('backup');
+          if (window.App) {
+            if (window.App.renderSection) { window.App.renderSection('backup'); }
+            else if (window.App.navigate) { window.App.navigate('backup'); }
+          }
+          toast(res.message, 'info');
+        } else {
+          toast(res.message, 'error');
+        }
+        return true;
+      });
+    });
+  }
+
+  function escapeHtmlText(text) {
+    return String(text == null ? '' : text)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  /**
+   * Модальное подтверждение вступления в семью (7734688).
+   * @param {Object} invite
+   * @returns {Promise<boolean>}
+   */
+  function confirmJoinInvite(invite) {
+    if (typeof document === 'undefined' || !document.body) { return Promise.resolve(false); }
+    return new Promise(function (resolve) {
+      var name = invite.name || 'Без названия';
+      var from = invite.from ? (' (VK ID ' + invite.from + ')') : '';
+      var overlay = document.createElement('div');
+      overlay.className = 'modal-overlay';
+      overlay.setAttribute('role', 'dialog');
+      overlay.setAttribute('aria-modal', 'true');
+      overlay.setAttribute('data-family-invite-confirm', '1');
+      var card = document.createElement('div');
+      card.className = 'modal-content';
+      card.innerHTML =
+        '<h2 class="modal-content__title">Приглашение в семью</h2>' +
+        '<p class="modal-content__text">Вас приглашают в семью «' + escapeHtmlText(name) + '»' +
+          escapeHtmlText(from) + '. Общие записи семьи станут доступны после вступления.</p>' +
+        '<div style="display:flex;gap:var(--space-2);margin-top:var(--space-4);">' +
+          '<button type="button" class="btn btn--secondary flex-1" data-invite-choice="cancel">Отмена</button>' +
+          '<button type="button" class="btn btn--primary flex-1" data-invite-choice="accept">Вступить</button>' +
+        '</div>';
+      overlay.appendChild(card);
+      document.body.appendChild(overlay);
+      document.body.classList.add('modal-open');
+      requestAnimationFrame(function () { overlay.classList.add('is-open'); });
+      function finish(value) {
+        overlay.remove();
+        if (!document.querySelector('.modal-overlay')) {
+          document.body.classList.remove('modal-open');
+        }
+        resolve(value);
+      }
+      overlay.addEventListener('click', function (e) {
+        var btn = e.target.closest('[data-invite-choice]');
+        if (btn) { finish(btn.getAttribute('data-invite-choice') === 'accept'); }
+      });
     });
   }
 

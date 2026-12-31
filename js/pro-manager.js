@@ -42,8 +42,12 @@
   /** @const {string} ключ выбранного плана в UI */
   var PLAN_PREF_KEY = 'myorder_pro_selected_plan';
 
-  /** @const {string} ключ разблокировки панели владельца */
-  var OWNER_UNLOCK_KEY = 'myorder_owner_unlocked';
+  /**
+   * Режим владельца живёт только в памяти вкладки (7733577): флаг в
+   * localStorage больше не принимается, иначе любой мог открыть панель
+   * владельца через DevTools. Постоянное право — только по VK ID владельца.
+   */
+  var ownerUnlockedInMemory = false;
 
   /**
    * Криптографический хэш (SHA-256) мастер-ключа владельца.
@@ -235,7 +239,7 @@
   /** @returns {boolean} разблокирован ли режим владельца */
   function isOwner() {
     try {
-      if (localStorage.getItem(OWNER_UNLOCK_KEY) === '1') { return true; }
+      if (ownerUnlockedInMemory) { return true; }
       var uid = verifiedVkUserId();
       if (uid && uid === OWNER_VK_ID) { return true; }
     } catch (e) {}
@@ -323,18 +327,15 @@
       if (OWNER_KEY_HASHES.indexOf(hash) === -1) {
         return { ok: false, message: 'Неверный мастер-ключ доступа.' };
       }
-      try {
-        localStorage.setItem(OWNER_UNLOCK_KEY, '1');
-      } catch (e) {}
+      ownerUnlockedInMemory = true;
       return { ok: true, message: 'Режим владельца активирован!' };
     });
   }
 
   /** Выключает режим владельца на устройстве */
   function lockOwner() {
-    try {
-      localStorage.removeItem(OWNER_UNLOCK_KEY);
-    } catch (e) {}
+    ownerUnlockedInMemory = false;
+    try { localStorage.removeItem('myorder_owner_unlocked'); } catch (e) {}
   }
 
   /**

@@ -287,35 +287,20 @@
       var delBtn = e.target.closest('[data-property-del]');
       if (delBtn) {
         var delId = delBtn.getAttribute('data-property-del');
-        var delItem = null;
-        var allItems = getList();
-        for (var di = 0; di < allItems.length; di++) {
-          if (allItems[di].id === delId) { delItem = allItems[di]; break; }
-        }
-        var confirmMessage = 'Удалить объект «' + (delItem ? delItem.title : '') + '» из списка?';
-        // window.confirm внутри iframe VK на iOS не показывается и молча
-        // возвращает false — кнопка выглядела нерабочей (баг 7731873).
-        var finishDelete = function () {
-          deleteProperty(delId);
-          close();
-        };
-        var bridge = window.vkBridge;
-        if (bridge && typeof bridge.send === 'function') {
-          bridge.send('VKWebAppShowConfirm', { title: 'Удаление объекта', message: confirmMessage })
-            .then(function (res) {
-              if (res && res.result === false) { return; }
-              finishDelete();
-            })
-            .catch(function () {
-              if (typeof window.confirm !== 'function' || window.confirm(confirmMessage)) {
-                finishDelete();
-              }
-            });
+        // 7734088: подтверждение прямо в модалке. VKWebAppShowConfirm в
+        // веб-версии/некоторых клиентах не отвечает, и кнопка казалась
+        // некликабельной. Первый тап — «удалить?», второй — удаляем.
+        if (delBtn.getAttribute('data-armed') !== '1') {
+          delBtn.setAttribute('data-armed', '1');
+          delBtn.textContent = 'Удалить?';
+          delBtn.style.width = 'auto';
+          delBtn.style.padding = '0 10px';
+          delBtn.style.fontSize = '12px';
+          delBtn.style.color = 'var(--color-error)';
           return;
         }
-        if (typeof window.confirm !== 'function' || window.confirm(confirmMessage)) {
-          finishDelete();
-        }
+        deleteProperty(delId);
+        close();
         return;
       }
 

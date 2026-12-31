@@ -261,6 +261,14 @@ a {
   text-decoration: none;
 }
 
+.backup-link,
+.backup-security a:not([class]) {
+  color: var(--color-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  font-weight: 500;
+}
+
 /* Убираем outline, используем focus-visible */
 :focus:not(:focus-visible) {
   outline: none;

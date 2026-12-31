@@ -451,10 +451,11 @@
     for (var i = 0; i < cachedCategories.length; i++) {
       var c = cachedCategories[i];
       if (c.name && c.name.toLowerCase() === name.toLowerCase()) {
+        var safeColor = /^#[0-9a-fA-F]{3,8}$/.test(String(c.color || '')) ? c.color : '#DBEAFE';
         return {
-          bg: c.color || '#DBEAFE',
-          fg: getContrastingText(c.color || '#DBEAFE'),
-          icon: c.icon || '🏷️',
+          bg: safeColor,
+          fg: getContrastingText(safeColor),
+          icon: c.icon ? String(c.icon).replace(/[<>"'`]/g, '').slice(0, 8) : '🏷️',
           isCustom: true
         };
       }
@@ -629,8 +630,27 @@
     }
 
     if (Array.isArray(p.homeLayout) && p.homeLayout.length) {
-      cachedHomeLayout = clone(p.homeLayout);
-      writes.push(writeSetting(SET_HOME_LAYOUT, cachedHomeLayout));
+      // 7734034: не доверяем id/названиям блоков из импортируемого файла
+      var allowed = {};
+      DEFAULT_HOME_LAYOUT.forEach(function (d) { allowed[d.id] = d; });
+      var seen = {};
+      var cleanLayout = [];
+      p.homeLayout.forEach(function (b) {
+        if (!b || typeof b !== 'object') { return; }
+        var id = String(b.id || '');
+        if (!allowed[id] || seen[id]) { return; }
+        seen[id] = true;
+        cleanLayout.push({
+          id: id,
+          visible: b.visible !== false,
+          title: allowed[id].title,
+          locked: Boolean(allowed[id].locked)
+        });
+      });
+      if (cleanLayout.length) {
+        cachedHomeLayout = cleanLayout;
+        writes.push(writeSetting(SET_HOME_LAYOUT, cachedHomeLayout));
+      }
     }
 
     if (p.themeMode === 'light' || p.themeMode === 'dark' || p.themeMode === 'auto') {
@@ -657,11 +677,16 @@
       writes.push(
         window.DB.clear('custom_categories', true).then(function () {
           var adds = cats.map(function (c) {
+            if (!c || typeof c !== 'object') { c = {}; }
+            var safeName = String(c.name || '').replace(/[<>]/g, '').trim().slice(0, 50);
+            var safeIcon = String(c.icon || '🏷️').replace(/[<>"'`]/g, '').trim().slice(0, 8) || '🏷️';
+            var safeColor = /^#[0-9a-fA-F]{3,8}$/.test(String(c.color || '')) ? String(c.color) : PRESET_PALETTE[0];
+            var safeType = (c.type === 'payment' || c.type === 'task' || c.type === 'both') ? c.type : 'both';
             var item = {
-              name: c.name,
-              color: c.color,
-              icon: c.icon || '🏷️',
-              type: c.type || 'both'
+              name: safeName,
+              color: safeColor,
+              icon: safeIcon,
+              type: safeType
             };
             return window.DB.add('custom_categories', item);
           });

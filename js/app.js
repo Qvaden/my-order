@@ -70,6 +70,14 @@
     return div.innerHTML;
   }
 
+  function plural(n, one, few, many) {
+    var mod10 = n % 10;
+    var mod100 = n % 100;
+    if (mod10 === 1 && mod100 !== 11) { return one; }
+    if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) { return few; }
+    return many;
+  }
+
   /* ================================================================
      4. ЗАГРУЗКА (SKELTON)
      ================================================================ */
@@ -423,7 +431,12 @@
         ? 'Добавьте первый платёж, счётчик или дело — здесь появится ваш прогресс за месяц.'
         : (isPerfect
             ? 'Все счета оплачены и срочных дел нет. Отличная работа!'
-            : (s.pendingCount > 0 ? ('Ожидает оплаты: ' + s.pendingMoney + ' · передать ' + s.needReading + ' счётч.') : 'Остались только плановые дела'));
+            : (s.pendingCount > 0
+                ? ('Ожидает оплаты: ' + s.pendingMoney + ' · ' +
+                    (s.needReading > 0
+                      ? ('передать ' + s.needReading + ' ' + plural(s.needReading, 'показание', 'показания', 'показаний'))
+                      : 'все показания переданы'))
+                : 'Остались только плановые дела'));
 
       var isPro = Boolean(window.ProManager && window.ProManager.isPro && window.ProManager.isPro());
 
@@ -569,9 +582,10 @@
 
   /** Экранирование для главной */
   function escHome(text) {
-    var div = document.createElement('div');
-    div.textContent = text == null ? '' : String(text);
-    return div.innerHTML;
+    // 7734414: экранируем и кавычки — значение попадает в aria-label.
+    return (text == null ? '' : String(text))
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
   /** @type {boolean} Привязан ли делегат главной */
@@ -1524,10 +1538,12 @@
     var card = document.createElement('div');
     card.className = 'onboarding-card';
     card.innerHTML = '' +
-      '<div class="onboarding-card__icon" aria-hidden="true">🛡️</div>' +
+      '<div class="onboarding-card__icon" aria-hidden="true">' +
+        '<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>' +
+      '</div>' +
       '<h3 class="onboarding-card__title">Политика конфиденциальности</h3>' +
       '<p class="onboarding-card__desc" style="min-height:auto;">' +
-        'Приложение «Мой Порядок» хранит ваши записи о платежах, показаниях счётчиков, сроках документов и делах локально на устройстве (IndexedDB) и не передаёт их третьим лицам.' +
+        'Приложение «Мой Порядок» хранит ваши записи о платежах, показаниях счётчиков, сроках документов и делах на устройстве (IndexedDB). Для синхронизации между устройствами используется облачное хранилище ВКонтакте (VK Storage); данные не передаются третьим лицам.' +
       '</p>' +
       '<label class="consent-check">' +
         '<input type="checkbox" id="privacy-consent-checkbox">' +

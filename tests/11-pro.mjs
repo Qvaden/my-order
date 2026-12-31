@@ -490,16 +490,20 @@ const pinUi = await page.evaluate(async () => {
   const bad2 = window.Security.validatePin('1234');
   const bad3 = window.Security.validatePin('12');
   const good = window.Security.validatePin('4917');
-  // Подсказка восстановления читает привязанный VK ID. Вне клиента VK
-  // приложение его получить не может, поэтому ID подставляем ровно так,
-  // как он выглядел бы после авторизации (id=1)
-  localStorage.setItem('myorder_pin_recovery', '1');
+  localStorage.removeItem('myorder_pin');
   const set = await window.Security.setPin('4917');
+  const code = set.recoveryCode || '';
+  const rec = JSON.parse(localStorage.getItem('myorder_pin') || 'null');
+  const verifyOk = await window.Security.verifyRecovery(code);
   return {
     bad1: bad1, bad2: bad2, bad3: bad3, good: good, set: set,
     isSet: window.Security.isPinSet(),
-    record: JSON.parse(localStorage.getItem('myorder_pin') || 'null'),
-    hint: window.Security.recoveryHint()
+    record: rec,
+    hint: window.Security.recoveryHint(),
+    legacy: localStorage.getItem('myorder_pin_recovery'),
+    codeFormat: /^[A-HJ-NP-Z2-9]{5}-[A-HJ-NP-Z2-9]{5}$/.test(code),
+    codeLeaked: rec ? JSON.stringify(rec).includes(code) || JSON.stringify(rec).includes(code.replace('-', '')) : true,
+    verifyOk: verifyOk
   };
 });
 check('11.7.1 PIN проверяется строго: 4 цифры, без «1111» и «1234»',
@@ -508,8 +512,13 @@ check('11.7.2 валидный PIN устанавливается', pinUi.set.ok
 check('11.7.3 PIN хранится ТОЛЬКО хэшем — соли и алгоритма в открытом виде нет',
   /^[0-9a-f]{16,}$/.test(pinUi.record.hash) && pinUi.record.salt &&
   !JSON.stringify(pinUi.record).includes('4917'), pinUi.record);
-check('11.7.4 восстановление привязано к VK ID (показаны последние 4 цифры)',
-  pinUi.hint === '••••0001', pinUi.hint);
+check('11.7.4 код восстановления создаётся один раз и хранится только хэшем',
+  pinUi.codeFormat && pinUi.codeLeaked === false && pinUi.verifyOk &&
+  pinUi.record && pinUi.record.recovery && pinUi.hint === null &&
+  pinUi.legacy === null, {
+    codeFormat: pinUi.codeFormat, leaked: pinUi.codeLeaked,
+    verifyOk: pinUi.verifyOk, hint: pinUi.hint, legacy: pinUi.legacy
+  });
 
 // Реальный запуск с уже установленным PIN: блокировка должна появиться ДО рендера разделов
 const locked = await (async () => {

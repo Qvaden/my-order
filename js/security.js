@@ -122,10 +122,7 @@
     var payload = '';
     var rec = readPinRecord();
     if (rec) {
-      payload = JSON.stringify({
-        record: rec,
-        recovery: lsGet(RECOVERY_KEY) || null
-      });
+      payload = JSON.stringify({ record: rec });
     }
     try {
       Promise.resolve(window.VK.storageSet(PIN_VK_KEY, payload)).catch(function () {});
@@ -168,7 +165,7 @@
         var localAt = local ? String(local.setAt || '') : '';
         if (!local || cloudAt > localAt) {
           lsSet(PIN_KEY, JSON.stringify(data.record));
-          if (data.recovery) { lsSet(RECOVERY_KEY, String(data.recovery)); }
+          lsRemove(RECOVERY_KEY);
           if (shouldLock()) { lock(); }
         }
       }).catch(function () {});
@@ -286,6 +283,113 @@
     return readPinRecord() !== null;
   }
 
+  /* ---- Код восстановления (вместо публичного VK ID) ---- */
+
+  var RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+  /** @returns {string} человекочитаемый код вида XXXXX-XXXXX */
+  function generateRecoveryCode() {
+    var out = '';
+    try {
+      var arr = new Uint8Array(10);
+      if (window.crypto && window.crypto.getRandomValues) {
+        window.crypto.getRandomValues(arr);
+      } else {
+        for (var i = 0; i < arr.length; i++) { arr[i] = Math.floor(Math.random() * 256); }
+      }
+      for (var j = 0; j < arr.length; j++) { out += RECOVERY_ALPHABET.charAt(arr[j] % RECOVERY_ALPHABET.length); }
+    } catch (err) {
+      for (var k = 0; k < 10; k++) { out += RECOVERY_ALPHABET.charAt(Math.floor(Math.random() * RECOVERY_ALPHABET.length)); }
+    }
+    return out.slice(0, 5) + '-' + out.slice(5);
+  }
+
+  /** @param {string} code @returns {string} нормализованный код */
+  function normalizeRecoveryCode(code) {
+    return String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  }
+
+  /**
+   * Считает запись для кода восстановления.
+   * @param {string} code
+   * @returns {Promise<{alg: string, hash: string, salt: string}>}
+   */
+  function makeRecoveryRecord(code) {
+    var salt = randomSalt();
+    return digest(salt, normalizeRecoveryCode(code)).then(function (res) {
+      return { alg: res.alg, hash: res.hash, salt: salt };
+    });
+  }
+
+  /** @returns {boolean} есть ли в записи PIN хэш кода восстановления */
+  function hasRecovery() {
+    var rec = readPinRecord();
+    return Boolean(rec && rec.recovery && typeof rec.recovery.hash === 'string' && typeof rec.recovery.salt === 'string');
+  }
+
+  /**
+   * Сверяет введённый код восстановления с сохранённым хэшем.
+   * @param {string} code
+   * @returns {Promise<{ok: boolean, message: string}>}
+   */
+  function verifyRecovery(code) {
+    var rec = readPinRecord();
+    if (!rec) { return Promise.resolve({ ok: false, message: 'PIN не установлен.' }); }
+    if (!rec.recovery || typeof rec.recovery.hash !== 'string') {
+      return Promise.resolve({ ok: false, message: 'Код восстановления не создан. Установите PIN заново в настройках.' });
+    }
+    var norm = normalizeRecoveryCode(code);
+    if (norm.length !== 10) {
+      return Promise.resolve({ ok: false, message: 'Код восстановления — 10 символов, например ABCDE-23456.' });
+    }
+    var r = rec.recovery;
+    if (r.alg === 'sha256' && !subtleAvailable()) {
+      return Promise.resolve({ ok: false, message: 'Проверка кода недоступна без HTTPS.' });
+    }
+    return computeHash(r.alg, r.salt, norm).then(function (hash) {
+      return { ok: hash === r.hash, message: hash === r.hash ? '' : 'Неверный код восстановления.' };
+    }).catch(function (err) {
+      return { ok: false, message: 'Не удалось проверить код: ' + (err && err.message || err) };
+    });
+  }
+
+  /**
+   * Создаёт новый код восстановления (требует текущий PIN).
+   * @param {string} currentPin
+   * @returns {Promise<{ok: boolean, message: string, recoveryCode?: string}>}
+   */
+  function regenerateRecovery(currentPin) {
+    return verify(currentPin).then(function (res) {
+      if (!res.ok) { return { ok: false, message: res.message || 'Неверный PIN.' }; }
+      var rec = readPinRecord();
+      if (!rec) { return { ok: false, message: 'PIN не установлен.' }; }
+      var code = generateRecoveryCode();
+      return makeRecoveryRecord(code).then(function (rrec) {
+        rec.recovery = rrec;
+        if (!lsSet(PIN_KEY, JSON.stringify(rec))) {
+          return { ok: false, message: 'Не удалось сохранить код восстановления.' };
+        }
+        writeCloudPin();
+        return { ok: true, recoveryCode: code, message: 'Новый код восстановления создан.' };
+      });
+    });
+  }
+
+  /**
+   * Сбрасывает PIN по коду восстановления и устанавливает новый PIN.
+   * @param {string} code
+   * @param {string} newPin
+   * @returns {Promise<{ok: boolean, message: string, recoveryCode?: string}>}
+   */
+  function resetPinWithRecovery(code, newPin) {
+    var err = validatePin(newPin);
+    if (err) { return Promise.resolve({ ok: false, message: err }); }
+    return verifyRecovery(code).then(function (res) {
+      if (!res.ok) { return res; }
+      return persistNewPin(newPin);
+    });
+  }
+
   /**
    * Устанавливает PIN. Валидация — жёсткая: ровно 4 цифры.
    * Если PIN уже установлен, смена требует текущий PIN: иначе вызов
@@ -321,28 +425,29 @@
    */
   function persistNewPin(pin) {
     var salt = randomSalt();
+    var recoveryCode = generateRecoveryCode();
 
-    return digest(salt, pin).then(function (res) {
+    return Promise.all([digest(salt, pin), makeRecoveryRecord(recoveryCode)]).then(function (parts) {
+      var res = parts[0];
       var saved = lsSet(PIN_KEY, JSON.stringify({
         alg: res.alg,
         hash: res.hash,
         salt: salt,
-        setAt: new Date().toISOString()
+        setAt: new Date().toISOString(),
+        recovery: parts[1]
       }));
 
       if (!saved) {
         return { ok: false, message: 'Браузер запретил сохранять настройки (приватный режим).' };
       }
 
-      // Запоминаем проверенный VK ID как опору для восстановления
-      var userId = currentVkUserId();
-      if (userId) { lsSet(RECOVERY_KEY, String(userId)); }
-
+      lsRemove(RECOVERY_KEY);
       writeCloudPin();
       unlockSession();
       console.info('[Security] PIN установлен (' + res.alg + ').');
       return {
         ok: true,
+        recoveryCode: recoveryCode,
         message: res.alg === 'sha256'
           ? 'PIN установлен.'
           : 'PIN установлен. Шифрование хэша упрощённое: откройте приложение по HTTPS, чтобы включить SHA-256.'
@@ -399,14 +504,9 @@
    * @returns {?string}
    */
   function recoveryHint() {
-    var saved = lsGet(RECOVERY_KEY);
-    if (!saved) { return null; }
-    var s = String(saved);
-
-    // Ровно последние 4 символа с дополнением нулями: у коротких VK ID
-    // (id=1) показать «1» значило бы выдать подсказку, по которой чужой
-    // человек угадал бы аккаунт владельца
-    return '••••' + s.slice(-4).padStart(4, '0');
+    // Публичный VK ID больше не используется для восстановления (7733382):
+    // доступ восстанавливается только по коду, созданному при установке PIN.
+    return null;
   }
 
   /* ================================================================
@@ -502,8 +602,6 @@
    * @returns {string}
    */
   function overlayHtml(cooldownMs) {
-    var hint = recoveryHint();
-
     return '' +
       '<div class="pin-card" role="dialog" aria-modal="true" aria-labelledby="pin-title">' +
         '<div class="pin-card__lock" aria-hidden="true">' +
@@ -530,9 +628,6 @@
           Math.ceil(cooldownMs / 1000) + '</span> с.' +
         '</p>' +
         '<button type="button" class="pin-card__forgot">Забыли PIN?</button>' +
-        (hint
-          ? '<p class="pin-card__hint">Привязанный VK ID: ' + hint + '</p>'
-          : '') +
       '</div>';
   }
 
@@ -695,92 +790,137 @@
   }
 
   /**
-   * Экран восстановления. Два честных пути:
-   *   1. Подтвердить привязанный VK ID — разблокировать и снять PIN.
-   *   2. Удалить все данные — без возврата.
+   * Экран восстановления доступа: только по коду восстановления, который
+   * был показан при установке PIN (7733382, 7733386). Публичный VK ID
+   * больше не принимается. Удаление данных доступно только после
+   * успешной проверки кода.
    * @param {HTMLElement} host
    * @param {HTMLElement} errorEl
    */
   function showRecovery(host, errorEl) {
-    var hint = recoveryHint();
     var card = host.querySelector('.pin-card');
 
     card.innerHTML = '' +
       '<h2 class="pin-card__title">Восстановление доступа</h2>' +
-      '<p class="pin-card__text">' +
-        (hint
-          ? 'Введите VK ID, к которому привязан PIN (' + hint + '). После восстановления PIN будет сброшен.'
-          : 'PIN не был привязан к аккаунту ВКонтакте, поэтому единственный способ — удалить данные и начать заново.') +
-      '</p>' +
-      (hint
-        ? '<input class="pin-recovery__id" type="text" inputmode="numeric" pattern="[0-9]*"' +
-            ' placeholder="VK ID" aria-label="VK ID для восстановления">' +
-          '<div class="pin-card__error" role="alert"></div>' +
-          '<button type="button" class="btn btn--primary pin-recovery__confirm">Подтвердить</button>'
-        : '') +
-      '<button type="button" class="btn btn--danger pin-recovery__wipe">Удалить все данные</button>' +
+      '<p class="pin-card__text">Введите код восстановления, который был показан при установке PIN. ' +
+        'После подтверждения вы сможете задать новый PIN.</p>' +
+      '<input class="pin-recovery__code" type="text" inputmode="text" autocomplete="off"' +
+        ' autocapitalize="characters" maxlength="11" placeholder="XXXXX-XXXXX"' +
+        ' aria-label="Код восстановления">' +
+      '<div class="pin-card__error" role="alert"></div>' +
+      '<button type="button" class="btn btn--primary pin-recovery__confirm">Проверить код</button>' +
       '<button type="button" class="pin-card__forgot pin-recovery__back">Назад к вводу PIN</button>';
 
-    var back = card.querySelector('.pin-recovery__back');
-    if (back) {
-      back.addEventListener('click', function () {
-        overlayEl = null;
-        if (host.parentNode) { host.parentNode.removeChild(host); }
-        document.body.classList.remove('pin-locked');
-        lock();
-      });
-    }
-
+    var codeInput = card.querySelector('.pin-recovery__code');
+    var recError = card.querySelector('.pin-card__error');
     var confirmBtn = card.querySelector('.pin-recovery__confirm');
-    if (confirmBtn) {
-      var idInput = card.querySelector('.pin-recovery__id');
-      var recError = card.querySelector('.pin-card__error');
 
-      idInput.addEventListener('input', function () {
-        idInput.value = String(idInput.value || '').replace(/\D/g, '').slice(0, 12);
-      });
+    setTimeout(function () { try { codeInput.focus(); } catch (e) {} }, 60);
 
-      confirmBtn.addEventListener('click', function () {
-        var entered = String(idInput.value || '');
-        var saved = String(lsGet(RECOVERY_KEY) || '');
+    card.querySelector('.pin-recovery__back').addEventListener('click', function () {
+      overlayEl = null;
+      if (host.parentNode) { host.parentNode.removeChild(host); }
+      document.body.classList.remove('pin-locked');
+      lock();
+    });
 
-        if (!/^\d+$/.test(entered)) {
-          recError.textContent = 'Введите VK ID цифрами.';
-          return;
-        }
-        if (entered !== saved) {
-          recError.textContent = 'Этот VK ID не совпадает с привязанным.';
-          return;
-        }
+    codeInput.addEventListener('input', function () {
+      codeInput.value = String(codeInput.value || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
+      recError.textContent = '';
+    });
 
-        lsRemove(PIN_KEY);
-        lsRemove(RECOVERY_KEY);
-        lsRemove(LOCKUNTIL_KEY);
-        writeCloudPin();
-        unlock();
-        if (window.VK && window.VK.notify) {
-          window.VK.notify('PIN сброшен. Данные сохранены.', 'success');
-        }
-      });
-    }
-
-    card.querySelector('.pin-recovery__wipe').addEventListener('click', function () {
-      var btn = this;
-      var line = card.querySelector('.pin-card__error') || errorEl;
-
-      if (btn.getAttribute('data-armed') !== '1') {
-        btn.setAttribute('data-armed', '1');
-        btn.textContent = 'Точно удалить всё? Нажмите ещё раз';
-        if (line) {
-          line.textContent = 'Будут удалены ВСЕ платежи, счётчики, документы и задачи. ' +
-            'Восстановить нельзя. Если у вас есть резервная копия — сначала загрузите её после сброса.';
-        }
+    function checkCode() {
+      var entered = normalizeRecoveryCode(codeInput.value);
+      if (entered.length !== 10) {
+        recError.textContent = 'Введите код из 10 символов, например ABCDE-23456.';
         return;
       }
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = 'Проверяем…';
+      verifyRecovery(entered).then(function (res) {
+        if (!res.ok) {
+          recError.textContent = res.message || 'Неверный код восстановления.';
+          confirmBtn.disabled = false;
+          confirmBtn.textContent = 'Проверить код';
+          return;
+        }
+        showResetStage(host, entered);
+      }).catch(function (err) {
+        recError.textContent = 'Ошибка: ' + (err && err.message || err);
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = 'Проверить код';
+      });
+    }
 
-      btn.disabled = true;
-      btn.textContent = 'Удаляем…';
+    confirmBtn.addEventListener('click', checkCode);
+    codeInput.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); checkCode(); }
+    });
+  }
 
+  /**
+   * Этап после подтверждения кода: задать новый PIN или (осознанно)
+   * стереть все данные. Удаление без кода недоступно (7733386).
+   */
+  function showResetStage(host, code) {
+    var card = host.querySelector('.pin-card');
+    card.innerHTML = '' +
+      '<h2 class="pin-card__title">Код подтверждён</h2>' +
+      '<p class="pin-card__text">Придумайте новый PIN из 4 цифр. После смены PIN вы получите новый код восстановления.</p>' +
+      '<input class="pin-recovery__newpin pin-input" type="password" inputmode="numeric" pattern="[0-9]*"' +
+        ' autocomplete="off" maxlength="4" placeholder="••••" aria-label="Новый PIN из четырёх цифр">' +
+      '<div class="pin-card__error" role="alert"></div>' +
+      '<button type="button" class="btn btn--primary pin-recovery__setpin">Установить новый PIN</button>' +
+      '<button type="button" class="btn btn--danger pin-recovery__wipe">Удалить все данные</button>';
+
+    var pinInput = card.querySelector('.pin-recovery__newpin');
+    var err = card.querySelector('.pin-card__error');
+    var setBtn = card.querySelector('.pin-recovery__setpin');
+    var wipeBtn = card.querySelector('.pin-recovery__wipe');
+
+    setTimeout(function () { try { pinInput.focus(); } catch (e) {} }, 60);
+
+    pinInput.addEventListener('input', function () {
+      pinInput.value = String(pinInput.value || '').replace(/\D/g, '').slice(0, 4);
+      err.textContent = '';
+    });
+
+    function setNewPin() {
+      var newPin = String(pinInput.value || '');
+      var formatError = validatePin(newPin);
+      if (formatError) { err.textContent = formatError; return; }
+      setBtn.disabled = true;
+      setBtn.textContent = 'Сохраняем…';
+      resetPinWithRecovery(code, newPin).then(function (res) {
+        if (!res.ok) {
+          err.textContent = res.message || 'Не удалось установить PIN.';
+          setBtn.disabled = false;
+          setBtn.textContent = 'Установить новый PIN';
+          return;
+        }
+        showNewRecoveryCode(host, res.recoveryCode);
+      }).catch(function (e) {
+        err.textContent = 'Ошибка: ' + (e && e.message || e);
+        setBtn.disabled = false;
+        setBtn.textContent = 'Установить новый PIN';
+      });
+    }
+
+    setBtn.addEventListener('click', setNewPin);
+    pinInput.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); setNewPin(); }
+    });
+
+    wipeBtn.addEventListener('click', function () {
+      if (wipeBtn.getAttribute('data-armed') !== '1') {
+        wipeBtn.setAttribute('data-armed', '1');
+        wipeBtn.textContent = 'Точно удалить всё? Нажмите ещё раз';
+        err.textContent = 'Будут удалены ВСЕ данные и настройки, включая объекты, реквизиты, ' +
+          'гарантии, копилку, семью и облачную копию. Восстановить нельзя.';
+        return;
+      }
+      wipeBtn.disabled = true;
+      wipeBtn.textContent = 'Удаляем…';
       wipeEverything().then(function () {
         lsRemove(PIN_KEY);
         lsRemove(RECOVERY_KEY);
@@ -792,17 +932,36 @@
         document.body.classList.remove('pin-locked');
         window.location.hash = 'home';
         window.location.reload();
-      }).catch(function (err) {
-        btn.disabled = false;
-        btn.textContent = 'Удалить все данные';
-        if (line) { line.textContent = 'Не удалось удалить данные: ' + err.message; }
+      }).catch(function (e) {
+        wipeBtn.disabled = false;
+        wipeBtn.textContent = 'Удалить все данные';
+        err.textContent = 'Не удалось удалить данные: ' + (e && e.message || e);
       });
     });
   }
 
+  /** Показывает новый код восстановления один раз после сброса PIN. */
+  function showNewRecoveryCode(host, recoveryCode) {
+    var card = host.querySelector('.pin-card');
+    card.innerHTML = '' +
+      '<h2 class="pin-card__title">Новый код восстановления</h2>' +
+      '<p class="pin-card__text">Сохраните код в надёжном месте. Он показывается один раз и нужен, ' +
+        'если вы забудете PIN.</p>' +
+      '<div class="pin-recovery__shown"><code>' + String(recoveryCode || '') + '</code></div>' +
+      '<button type="button" class="btn btn--primary pin-recovery__done">Я сохранил код, войти</button>';
+    var done = card.querySelector('.pin-recovery__done');
+    done.addEventListener('click', function () {
+      unlock();
+      if (window.VK && window.VK.notify) {
+        window.VK.notify('PIN обновлён. Новый код восстановления сохранён.', 'success');
+      }
+    });
+    setTimeout(function () { try { done.focus(); } catch (e) {} }, 60);
+  }
+
   /**
-   * Полное стирание: и данные, и настройки. Settings чистим отдельно —
-   * там живут подписки и кэш, их тоже надо снять.
+   * Полное стирание: данные IndexedDB (включая семьи и свои категории),
+   * все пользовательские ключи localStorage и облачная копия в VK Storage.
    * @returns {Promise<void>}
    */
   function wipeEverything() {
@@ -810,13 +969,34 @@
       return Promise.reject(new Error('База данных недоступна.'));
     }
 
-    var stores = ['payments', 'meters', 'meter_readings', 'documents', 'tasks', 'settings'];
+    var stores = ['payments', 'meters', 'meter_readings', 'documents', 'tasks', 'settings',
+      'families', 'custom_categories'];
 
-    return stores.reduce(function (chain, store) {
+    var clearDb = stores.reduce(function (chain, store) {
       return chain.then(function () { return window.DB.clear(store, true); });
-    }, Promise.resolve()).then(function () {
-      ['myorder_cloud_dirty', 'myorder_cloud_last_backup', 'myorder_cloud_proxy',
-        'myorder_pro_cache', 'myorder_stats_period'].forEach(lsRemove);
+    }, Promise.resolve());
+
+    var clearLs = function () {
+      var keys = [];
+      try {
+        for (var i = 0; i < localStorage.length; i++) {
+          var k = localStorage.key(i);
+          if (k && k.indexOf('myorder_') === 0) { keys.push(k); }
+        }
+      } catch (err) {}
+      for (var j = 0; j < keys.length; j++) { lsRemove(keys[j]); }
+    };
+
+    var clearCloud = function () {
+      if (!window.VK || typeof window.VK.storageSet !== 'function') { return Promise.resolve(); }
+      var keys = ['myorder_bk_meta', 'myorder_pin_cloud'];
+      return Promise.all(keys.map(function (key) {
+        try { return Promise.resolve(window.VK.storageSet(key, '')); } catch (e) { return Promise.resolve(); }
+      })).catch(function () {});
+    };
+
+    return clearDb.then(clearLs).then(clearCloud).then(function () {
+      try { if (window.CloudSync && window.CloudSync.clearProxy) { window.CloudSync.clearProxy(); } } catch (e) {}
     });
   }
 
@@ -871,6 +1051,10 @@
     validatePin: validatePin,
     verify: verify,
     recoveryHint: recoveryHint,
+    hasRecovery: hasRecovery,
+    verifyRecovery: verifyRecovery,
+    regenerateRecovery: regenerateRecovery,
+    resetPinWithRecovery: resetPinWithRecovery,
     cooldownLeft: cooldownLeft,
 
     shouldLock: shouldLock,

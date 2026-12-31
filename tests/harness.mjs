@@ -105,7 +105,7 @@ export async function emulateVK(page, mode = 'auth') {
       var keys=(p&&p.keys)||[];
       var items=keys.filter(function(k){return Object.prototype.hasOwnProperty.call(store,String(k))})
         .map(function(k){return {key:String(k),value:store[String(k)]}});
-      return Promise.resolve({items:items});
+      return Promise.resolve({keys:items});
     }
     var f={
       send:function(m,p){C.push({method:m,params:p});

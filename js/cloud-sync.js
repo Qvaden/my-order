@@ -710,7 +710,7 @@
         return bridge.send('VKWebAppStorageGet', { keys: [VK_KEY_PREFIX + 'meta'] });
       })
       .then(function (res) {
-        var items = (res && res.items) || [];
+        var items = (res && (res.keys || res.items)) || [];
         var raw = items.length ? items[0].value : null;
         if (!raw) {
           return { ok: false, dump: null, message: 'В облаке ВКонтакте копии пока нет.' };
@@ -721,7 +721,7 @@
         for (var i = 0; i < meta.n; i++) { keys.push(VK_KEY_PREFIX + i); }
 
         return bridge.send('VKWebAppStorageGet', { keys: keys }).then(function (chunksRes) {
-          var got = (chunksRes && chunksRes.items) || [];
+          var got = (chunksRes && (chunksRes.keys || chunksRes.items)) || [];
           // VK возвращает только существующие ключи — собираем по имени, а не по порядку
           var byKey = {};
           got.forEach(function (item) { byKey[item.key] = item.value; });
@@ -803,7 +803,7 @@
       };
     }
     if (bridgeOf()) {
-      return { channel: 'vk', label: 'Хранилище ВКонтакте', detail: 'Автоматически, если данные влезают в лимит' };
+      return { channel: 'vk', label: 'Хранилище ВКонтакте', detail: 'Автоматически, если данные не превышают лимит' };
     }
     return {
       channel: 'manual',

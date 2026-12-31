@@ -1366,9 +1366,30 @@
      9. [PRO #7] 🖨️ ПАКЕТНЫЙ ЭКСПОРТ В EXCEL / CSV (UTF-8 С BOM)
      ================================================================ */
 
+  /** Снимает служебную разметку редактора дел для CSV (7734408). */
+  function csvPlainText(str) {
+    var out = String(str || '');
+    out = out.replace(/\{color:(red|green|blue|orange|purple)\}/gi, '')
+             .replace(/\{\/color\}/gi, '')
+             .replace(/\{bg:(yellow|green|blue|pink|purple)\}/gi, '')
+             .replace(/\{\/bg\}/gi, '');
+    var prev;
+    do {
+      prev = out;
+      out = out.replace(/\*\*\*([\s\S]+?)\*\*\*/g, '$1')
+               .replace(/\*\*([\s\S]+?)\*\*/g, '$1')
+               .replace(/\*([^*\n]+?)\*/g, '$1')
+               .replace(/~~([\s\S]+?)~~/g, '$1')
+               .replace(/==([\s\S]+?)==/g, '$1');
+    } while (out !== prev);
+    return out;
+  }
+
   function csvCell(val) {
     if (val === null || val === undefined) { return '""'; }
-    var str = String(val).replace(/\r?\n/g, ' ').replace(/"/g, '""');
+    var str = csvPlainText(val).replace(/\r?\n/g, ' ').replace(/"/g, '""');
+    // 7734051: защита от формул Excel/LibreOffice в текстовых ячейках
+    if (/^[=+\-@\t\r]/.test(str)) { str = "'" + str; }
     return '"' + str + '"';
   }
 
