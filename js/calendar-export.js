@@ -684,8 +684,13 @@
   window.addEventListener('db:change', function (e) {
     var store = e && e.detail && e.detail.store;
     // Правки самих настроек уведомлений не меняют набор событий календаря,
-    // поэтому на них пересобирать экспорт не просим
+    // поэтому на них пересобирать экспорт не просим. Значимые для .ics поля
+    // (eventTime / calendarHorizon) присылают отдельное событие (7735003).
     if (store === 'settings') { return; }
+    markChanged();
+  });
+
+  window.addEventListener('notifprefs:calendar-changed', function () {
     markChanged();
   });
 

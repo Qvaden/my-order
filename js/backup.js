@@ -110,7 +110,8 @@
    * <div.modal-overlay><div.modal-content>…</div></div>
    * с is-open на overlay, modal-open на body, ESC-close.
    */
-  function openModal(innerHtml, onMount) {
+  function openModal(innerHtml, onMount, options) {
+    options = options || {};
     // Защита от «стопки» одинаковых диалогов (Этап 11, баг №6): повторный
     // клик по кнопке «Импорт»/«Удалить всё» открывал несколько идентичных
     // подтверждений сразу. Диалог с тем же содержимым, который уже открыт,
@@ -144,17 +145,21 @@
 
     // 7733362: закрываем по фону только если нажатие началось на фоне,
     // а не внутри окна с переносом курсора наружу.
-    overlay.addEventListener('pointerdown', function (e) {
-      overlay._downOnOverlay = e.target === overlay;
-    });
-    overlay.addEventListener('click', function (e) {
-      if (e.target === overlay && overlay._downOnOverlay) close();
-    });
+    // 7735063: модалки с одноразовым кодом восстановления нельзя закрыть
+    // случайным кликом мимо или Escape — иначе код теряется безвозвратно.
+    if (options.dismissible !== false) {
+      overlay.addEventListener('pointerdown', function (e) {
+        overlay._downOnOverlay = e.target === overlay;
+      });
+      overlay.addEventListener('click', function (e) {
+        if (e.target === overlay && overlay._downOnOverlay) close();
+      });
 
-    overlay._onKeydown = function (e) {
-      if (e.key === 'Escape') close();
-    };
-    document.addEventListener('keydown', overlay._onKeydown);
+      overlay._onKeydown = function (e) {
+        if (e.key === 'Escape') close();
+      };
+      document.addEventListener('keydown', overlay._onKeydown);
+    }
 
     if (onMount) onMount(card, close);
   }
@@ -2589,6 +2594,11 @@
         var repeatInput = card.querySelector('[data-backup-input="pin-repeat"]');
         var repeatStatus = card.querySelector('[data-backup-status="pin-repeat"]');
 
+        // 7735037: поле повторного PIN должно сразу получать фокус.
+        setTimeout(function () {
+          try { repeatInput.focus(); } catch (e) {}
+        }, 120);
+
         repeatInput.addEventListener('input', function () {
           repeatInput.value = String(repeatInput.value || '').replace(/\D/g, '').slice(0, 4);
           repeatStatus.textContent = '';
@@ -2604,12 +2614,14 @@
           if (repeatPin.length !== 4) {
             repeatStatus.textContent = 'Введите PIN ещё раз (4 цифры).';
             repeatStatus.className = 'backup-status backup-status--error';
+            try { repeatInput.focus(); } catch (e) {}
             return;
           }
           if (repeatPin !== pin) {
             repeatStatus.textContent = 'PIN-коды не совпадают. Попробуйте ещё раз.';
             repeatStatus.className = 'backup-status backup-status--error';
             repeatInput.value = '';
+            try { repeatInput.focus(); } catch (e) {}
             return;
           }
 
@@ -2648,14 +2660,37 @@
       'и нужен, если вы забудете PIN. Без кода восстановить доступ нельзя.</p>' +
       '<div class="backup-pin__code" style="font-size:22px;font-weight:700;letter-spacing:2px;text-align:center;' +
         'padding:14px;margin:12px 0;border-radius:12px;background:var(--color-background);">' +
-        esc(String(code)) + '</div>' +
+        '<div>' + esc(String(code)) + '</div>' +
+        '<button type="button" class="btn btn--secondary btn--sm" data-backup-confirm="pin-code-copy" ' +
+          'style="margin-top:10px;letter-spacing:normal;font-size:13px;font-weight:600;">Копировать</button>' +
+      '</div>' +
       '<button type="button" class="btn btn--primary w-full" data-backup-confirm="pin-code-done">Я сохранил код</button>',
       function (card, close) {
+        // 7735050: кнопка копирования кода восстановления
+        var copyBtn = card.querySelector('[data-backup-confirm="pin-code-copy"]');
+        copyBtn.addEventListener('click', function () {
+          var text = String(code);
+          var write = (window.VK && typeof window.VK.copyText === 'function')
+            ? window.VK.copyText(text)
+            : (navigator.clipboard && navigator.clipboard.writeText
+                ? navigator.clipboard.writeText(text).then(function () { return true; }).catch(function () { return false; })
+                : Promise.resolve(false));
+          Promise.resolve(write).then(function (ok) {
+            if (ok) {
+              copyBtn.textContent = 'Скопировано';
+              if (window.VK && window.VK.notify) { window.VK.notify('Код скопирован', 'success'); }
+            } else {
+              copyBtn.textContent = 'Не удалось скопировать';
+            }
+            setTimeout(function () { copyBtn.textContent = 'Копировать'; }, 1800);
+          });
+        });
         card.querySelector('[data-backup-confirm="pin-code-done"]').addEventListener('click', function () {
           close();
           if (onDone) { onDone(); }
         });
-      });
+      },
+      { dismissible: false });
   }
 
   /** Создаёт новый код восстановления (требует текущий PIN). */
@@ -2676,6 +2711,9 @@
       function (card, close) {
         var input = card.querySelector('[data-backup-input="pin-for-recovery"]');
         var statusEl = card.querySelector('[data-backup-status="pin-for-recovery"]');
+        setTimeout(function () {
+          try { input.focus(); } catch (e) {}
+        }, 120);
         input.addEventListener('input', function () {
           input.value = String(input.value || '').replace(/\D/g, '').slice(0, 4);
         });

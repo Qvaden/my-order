@@ -136,7 +136,7 @@
    */
   function shareButtonHtml() {
     return '<button type="button" class="home-share-btn" data-home-action="share" ' +
-      'aria-label="Поделиться приложением">' +
+      'title="Поделиться приложением" aria-label="Поделиться приложением">' +
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
         'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
         '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/>' +
@@ -317,6 +317,16 @@
         }
       }
 
+      /* 7735021: начисления по счётчикам — такие же счета к оплате, как и
+         обычные платежи. Берём только расход текущего месяца, а оплаченным
+         считаем, если в этом месяце есть оплаченный платёж «Коммунальные». */
+      var meterDue = (window.ValuePack && window.ValuePack.calcMeterBillsDue)
+        ? window.ValuePack.calcMeterBillsDue(meters, readings, payments)
+        : { count: 0, totalRub: 0 };
+      var meterDueCount = meterDue.count || 0;
+      pendingCount += meterDueCount;
+      pendingSum += Math.round((meterDue.totalRub || 0) * 100);
+
       /* Дела на сегодня (невыполненные). Баг 7732931: только срок ровно
          на сегодня, без вчерашних просроченных — как в фильтре «Сегодня». */
       var todayCount = 0;
@@ -364,17 +374,23 @@
         var mk = meters[m].id;
         var has = false;
         var had = false;
+        var passed = false;
         for (var n = 0; n < readings.length; n++) {
           var r = readings[n];
           if (r.meterId !== mk) { continue; }
-          var ym = r.date.slice(0, 7);
-          if (ym === thisMonth) { has = true; }
+          var ym = (r.date || '').slice(0, 7);
+          if (ym === thisMonth) {
+            has = true;
+            // 7735022: «Передано» — только если пользователь явно отметил
+            // передачу показаний (или переслал сводку), а не просто внёс число.
+            if (r.submitted === true) { passed = true; }
+          }
           if (ym === lastMonth || ym > thisMonth) { had = true; }
         }
         if (has) {
-          // Баг 7732920: карточка «Передано показаний» считает именно
-          // счётчики с показанием за этот месяц, а не те, что ещё нужно сдать.
-          passedReading++;
+          // Баг 7732920: бейдж «Передать показания» гаснет по факту
+          // внесённого показания за месяц.
+          if (passed) { passedReading++; }
         } else {
           needReading++;
           if (!had) { overdueReading++; }
@@ -387,6 +403,7 @@
       paintHomeSummary({
         todayCount: todayCount,
         pendingCount: pendingCount,
+        meterDueCount: meterDueCount,
         pendingMoney: money,
         expiringCount: expiringCount,
         needReading: needReading,
@@ -420,7 +437,7 @@
     /* Bento Hero Card с кольцом прогресса месяца */
     var bentoWrap = document.getElementById('home-bento-hero-wrap');
     if (bentoWrap) {
-      var totalItems = (s.paymentsTotal || 0) + (s.tasksTotal || 0);
+      var totalItems = (s.paymentsTotal || 0) + (s.tasksTotal || 0) + (s.meterDueCount || 0);
       var isBrandNew = totalItems === 0 && (s.metersTotal || 0) === 0 && (s.docsTotal || 0) === 0;
       var pendingItems = (s.pendingCount || 0) + (s.todayCount || 0);
       var doneItems = Math.max(0, totalItems - pendingItems);
@@ -441,7 +458,7 @@
                 ? ('Ожидает оплаты: ' + s.pendingMoney + ' · ' +
                     (s.needReading > 0
                       ? ('передать ' + s.needReading + ' ' + plural(s.needReading, 'показание', 'показания', 'показаний'))
-                      : 'все показания переданы'))
+                      : 'показания за месяц внесены'))
                 : 'Остались только плановые дела'));
 
       var isPro = Boolean(window.ProManager && window.ProManager.isPro && window.ProManager.isPro());
@@ -974,6 +991,11 @@
       return;
     }
 
+    // 7734982: тосты (в т.ч. «Разрешите доступ к микрофону») не должны
+    // переезжать вместе с пользователем в другой раздел.
+    var toastHost = document.getElementById('vk-toasts');
+    if (toastHost) { toastHost.innerHTML = ''; }
+
     // Обновляем активный пункт навигации
     updateNav(sectionName);
 
@@ -1231,6 +1253,11 @@
       var offsetTop = vv ? vv.offsetTop : 0;
       var keyboard = Math.max(0, window.innerHeight - visibleH - offsetTop);
       document.documentElement.style.setProperty('--keyboard-inset', Math.round(keyboard) + 'px');
+      // 7735071: при открытой клавиатуре модалка прижимается к верху и
+      // прокручивается, чтобы поле в фокусе не уезжало за экран.
+      if (document.body) {
+        document.body.classList.toggle('keyboard-open', keyboard > 80);
+      }
       var active = document.activeElement;
       if (keyboard > 80 && active && active.matches &&
           (isPinField(active) || (active.closest && active.closest('.modal-content')))) {

@@ -197,9 +197,18 @@
    * @returns {Promise<Object>} актуальные настройки
    */
   function save(patch) {
+    var prev = prefs;
     var next = normalize(Object.assign({}, prefs, patch || {}));
     prefs = next;
     writeCloud(next);
+
+    // 7735003: смена времени событий или горизонта меняет содержимое .ics,
+    // а вот leadDays на файл календаря не влияет (тест 12.7.5).
+    if (prev.eventTime !== next.eventTime || prev.calendarHorizon !== next.calendarHorizon) {
+      try {
+        window.dispatchEvent(new CustomEvent('notifprefs:calendar-changed'));
+      } catch (e) {}
+    }
 
     if (!window.DB || typeof window.DB.add !== 'function') {
       return Promise.resolve(next);

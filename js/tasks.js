@@ -600,6 +600,11 @@
       body = '<div class="flex flex-col gap-3">' + visible.map(taskCardHtml).join('') + '</div>';
     }
 
+    // 7734984 / 7735062: перерисовка не должна сбрасывать горизонтальную
+    // прокрутку строки фильтров и «перебрасывать» активный чип под курсор.
+    var prevFilterRow = el.querySelector('.filter-row');
+    var prevFilterScrollLeft = prevFilterRow ? prevFilterRow.scrollLeft : 0;
+
     el.innerHTML = '<div class="header-actions">' +
       '<h1 class="page-header">Мои дела</h1>' +
       '<div class="flex items-center gap-2">' +
@@ -621,6 +626,11 @@
       ? '<button type="button" class="btn btn--ghost" style="margin-bottom:var(--space-3);" data-task-action="clear-archive">&#x267B; Очистить архив</button>'
       : '') +
     body;
+
+    var nextFilterRow = el.querySelector('.filter-row');
+    if (nextFilterRow && prevFilterScrollLeft) {
+      nextFilterRow.scrollLeft = prevFilterScrollLeft;
+    }
 
     if (scrollToId !== null) {
       var targetCard = el.querySelector('.task-card[data-id="' + scrollToId + '"]');

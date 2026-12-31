@@ -3681,6 +3681,30 @@ body.pin-locked {
   font-variant-numeric: tabular-nums;
 }
 
+.pin-recovery__shown {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 12px 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--color-background);
+  border: 1px solid var(--color-border);
+}
+.pin-recovery__shown code {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 1.5px;
+  word-break: break-all;
+}
+.pin-recovery__copy {
+  flex: 0 0 auto;
+  min-height: 38px;
+  padding: 6px 14px;
+}
+
 .pin-recovery__id {
   width: 100%;
   margin-bottom: var(--space-2);
@@ -7461,6 +7485,28 @@ body.printing-mode .nav-bottom {
   color: var(--color-text-secondary);
 }
 
+/* 7735049: полученная награда визуально отличается синей заливкой */
+.achievement-card.is-unlocked {
+  background: linear-gradient(135deg, rgba(37, 99, 235, 0.16), rgba(37, 99, 235, 0.06));
+  border-color: rgba(37, 99, 235, 0.38);
+  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.12);
+}
+.achievement-card.is-unlocked .achievement-card__title {
+  color: var(--color-primary);
+}
+.achievement-card.is-unlocked .achievement-card__icon {
+  filter: none;
+  opacity: 1;
+}
+.achievement-card.is-unlocked .achievement-card__badge {
+  background: rgba(37, 99, 235, 0.16);
+  color: var(--color-primary);
+}
+[data-theme="dark"] .achievement-card.is-unlocked {
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.24), rgba(59, 130, 246, 0.1));
+  border-color: rgba(96, 165, 250, 0.45);
+}
+
 .achievement-card__icon {
   font-size: 26px;
   line-height: 1;
@@ -8154,6 +8200,15 @@ body.modal-open {
 /* 7731951: клавиатура не перекрывает поля ввода в модалках */
 .modal-overlay {
   padding-bottom: calc(var(--space-4) + var(--keyboard-inset, 0px));
+}
+/* 7735071: при активной клавиатуре модалка прокручивается сверху, чтобы
+   поле в фокусе не уезжало за край уменьшенного вьюпорта */
+body.keyboard-open .modal-overlay {
+  align-items: flex-start;
+  overflow-y: auto;
+}
+body.keyboard-open .modal-content {
+  max-height: none;
 }
 html {
   --keyboard-inset: 0px;

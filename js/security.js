@@ -947,9 +947,30 @@
       '<h2 class="pin-card__title">Новый код восстановления</h2>' +
       '<p class="pin-card__text">Сохраните код в надёжном месте. Он показывается один раз и нужен, ' +
         'если вы забудете PIN.</p>' +
-      '<div class="pin-recovery__shown"><code>' + String(recoveryCode || '') + '</code></div>' +
+      '<div class="pin-recovery__shown"><code>' + String(recoveryCode || '') + '</code>' +
+        '<button type="button" class="btn btn--secondary btn--sm pin-recovery__copy">Копировать</button>' +
+      '</div>' +
       '<button type="button" class="btn btn--primary pin-recovery__done">Я сохранил код, войти</button>';
     var done = card.querySelector('.pin-recovery__done');
+    var copyBtn = card.querySelector('.pin-recovery__copy');
+    // 7735050: копирование кода восстановления одним нажатием
+    copyBtn.addEventListener('click', function () {
+      var text = String(recoveryCode || '');
+      var write = (window.VK && typeof window.VK.copyText === 'function')
+        ? window.VK.copyText(text)
+        : (navigator.clipboard && navigator.clipboard.writeText
+            ? navigator.clipboard.writeText(text).then(function () { return true; }).catch(function () { return false; })
+            : Promise.resolve(false));
+      Promise.resolve(write).then(function (ok) {
+        if (ok) {
+          copyBtn.textContent = 'Скопировано';
+          if (window.VK && window.VK.notify) { window.VK.notify('Код скопирован', 'success'); }
+        } else {
+          copyBtn.textContent = 'Не удалось скопировать';
+        }
+        setTimeout(function () { copyBtn.textContent = 'Копировать'; }, 1800);
+      });
+    });
     done.addEventListener('click', function () {
       unlock();
       if (window.VK && window.VK.notify) {

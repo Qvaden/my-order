@@ -402,6 +402,51 @@
     };
   }
 
+  /**
+   * 7735021 / 7735031: неоплаченные начисления по счётчикам за текущий месяц.
+   * Расход считается по последнему показанию месяца; оплатой считаются
+   * оплаченные платежи категории «Коммунальные» за этот же месяц.
+   * @param {Array} meters
+   * @param {Array} allReadings
+   * @param {Array} payments
+   * @returns {{count: number, totalRub: number, items: Array, paidRub: number}}
+   */
+  function calcMeterBillsDue(meters, allReadings, payments) {
+    var summary = calcMetersBillSummary(meters, allReadings);
+    var now = new Date();
+    var nowYm = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
+    var list = Array.isArray(payments) ? payments : [];
+    var paidRub = 0;
+
+    for (var i = 0; i < list.length; i++) {
+      var p = list[i];
+      if (!p || p.status !== 'paid') { continue; }
+      if (String(p.category || '') !== 'Коммунальные') { continue; }
+      if (String(p.date || '').slice(0, 7) !== nowYm) { continue; }
+      paidRub += (Number(p.amount) || 0) / 100;
+    }
+
+    var items = [];
+    var totalRub = 0;
+    for (var j = 0; j < summary.items.length; j++) {
+      var it = summary.items[j];
+      if (!it.lastDate || String(it.lastDate).slice(0, 7) !== nowYm) { continue; }
+      if (!(it.costRub > 0)) { continue; }
+      items.push(it);
+      totalRub += it.costRub;
+    }
+
+    totalRub = Math.round(totalRub * 100 + 1e-6) / 100;
+    var remaining = Math.max(0, Math.round((totalRub - paidRub) * 100 + 1e-6) / 100);
+
+    return {
+      count: remaining > 0 ? items.length : 0,
+      totalRub: remaining,
+      items: remaining > 0 ? items : [],
+      paidRub: Math.round(paidRub * 100) / 100
+    };
+  }
+
   /** Панель сводки по тарифам и быстрых действий в разделе #meters */
   function renderMetersToolbarHtml(meters, allReadings) {
     if (!meters || meters.length === 0) { return ''; }
@@ -661,10 +706,45 @@
     }
   }
 
+  /**
+   * 7735022: пересылка сводки — это и есть передача показаний. Помечаем
+   * последние показания пересланных счётчиков как переданные, чтобы на
+   * главной счётчик «Передано показаний» отражал реальное действие.
+   * @param {Array} meters
+   * @param {Array} allReadings
+   * @returns {Promise<void>}
+   */
+  function markReadingsSubmitted(meters, allReadings) {
+    if (!window.DB || typeof window.DB.update !== 'function') { return Promise.resolve(); }
+    var list = Array.isArray(meters) ? meters : [];
+    var readings = Array.isArray(allReadings) ? allReadings : [];
+    var jobs = [];
+
+    for (var i = 0; i < list.length; i++) {
+      var mid = list[i] && list[i].id;
+      if (mid === undefined || mid === null) { continue; }
+      var mine = readings.filter(function (r) { return r && r.meterId === mid; });
+      mine.sort(function (a, b) {
+        var cmp = String(b.date || '').localeCompare(String(a.date || ''));
+        return cmp !== 0 ? cmp : (Number(b.id) || 0) - (Number(a.id) || 0);
+      });
+      var last = mine[0];
+      if (!last || last.id === undefined || last.id === null || last.submitted === true) { continue; }
+      jobs.push(Promise.resolve(window.DB.update('meter_readings', last.id, {
+        submitted: true,
+        submittedAt: Date.now()
+      })));
+    }
+
+    return Promise.all(jobs).then(function () {}).catch(function () {});
+  }
+
   function shareReadings(meters, allReadings) {
     var text = buildReadingsShareText(meters, allReadings);
 
     return copyTextToClipboard(text).then(function () {
+      return markReadingsSubmitted(meters, allReadings);
+    }).then(function () {
       toast('Сводка показаний скопирована — отправьте её в чат УК или мессенджер!', 'success');
       return { ok: true, text: text, method: 'clipboard' };
     });
@@ -1136,13 +1216,19 @@
       var isSubCategory = String(p.category || '') === 'Подписки';
       var recurringFlag = Boolean(p.recurring) ||
         (typeof p.recurring === 'string' && p.recurring !== '' && p.recurring !== 'none' && p.recurring !== 'false');
-      var hasFrequency = Boolean(frequency) && frequency !== 'once' && frequency !== 'none';
+      var explicitOnce = frequency === 'once' || frequency === 'none';
+      var hasFrequency = Boolean(frequency) && !explicitOnce;
       // Баг 7732946: инспектор учитывает любой регулярный платёж с
       // периодичностью, независимо от категории (Интернет, коммунальные и т.д.),
       // включая шаблоны повторяющихся платежей.
-      var isRecurringService = recurringFlag || hasFrequency || Boolean(p.isTemplate);
+      // 7735000: разовый платёж (периодичность «Разовый») не подписка,
+      // даже если его категория — «Подписки»; не умножаем его на 12.
+      var isRecurringService = !explicitOnce &&
+        (recurringFlag || hasFrequency || Boolean(p.isTemplate));
+      var isSubscription = isRecurringService ||
+        (isSubCategory && !explicitOnce && !frequency);
 
-      if (!isSubCategory && !isRecurringService) { continue; }
+      if (!isSubscription) { continue; }
 
       var key = String(p.title || '').trim().toLowerCase();
       var amt = Number(p.amount) || 0;
@@ -1689,6 +1775,7 @@
     getTariffForMeter: getTariffForMeter,
     calcConsumptionRub: calcConsumptionRub,
     calcMetersBillSummary: calcMetersBillSummary,
+    calcMeterBillsDue: calcMeterBillsDue,
     renderMetersToolbarHtml: renderMetersToolbarHtml,
     openTariffsModal: openTariffsModal,
 

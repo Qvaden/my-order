@@ -111,7 +111,11 @@
       }
       deductions += (overdueTasks * 10);
 
-      var isEmpty = (payments.length === 0 && meters.length === 0 && tasks.length === 0);
+      // 7735034: показания — тоже записи; без них (и без платежей/дел)
+      // награда «Первый шаг» не должна оставаться после удаления данных.
+      var isEmpty = (payments.length === 0 && meters.length === 0 &&
+        readings.length === 0 && tasks.length === 0);
+      var hasRecords = (payments.length > 0 || readings.length > 0 || tasks.length > 0);
       if (isEmpty) {
         return {
           isEmpty: true,
@@ -139,10 +143,10 @@
         if (b.id === 'bill_master') {
           unlocked = (overduePayments === 0 && pendingPayments === 0 && paidPayments > 0);
         }
-        if (b.id === 'meter_keeper') unlocked = (unreadMeters === 0 && meters.length > 0);
+        if (b.id === 'meter_keeper') unlocked = (unreadMeters === 0 && meters.length > 0 && readings.length > 0);
         if (b.id === 'task_hero') unlocked = (overdueTasks === 0 && tasks.length > 0);
         if (b.id === 'safe_home') unlocked = isPin;
-        if (b.id === 'first_step') unlocked = !isEmpty;
+        if (b.id === 'first_step') unlocked = hasRecords;
         return Object.assign({}, b, { unlocked: unlocked });
       });
 

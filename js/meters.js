@@ -90,6 +90,9 @@
   /** @type {Array<Object>} Все показания (все счётчики) */
   var allReadings = [];
 
+  /** @type {Array<Object>} Платежи (для определения оплаты счетов по счётчикам) */
+  var allPayments = [];
+
   /** @type {boolean} Идёт загрузка (показан skeleton) */
   var loading = false;
 
@@ -437,7 +440,8 @@
   function loadData() {
     return Promise.all([
       DB.getAll(STORE_METERS).then(function (rows) { meters = rows || []; }),
-      DB.getAll(STORE_READINGS).then(function (rows) { allReadings = rows || []; })
+      DB.getAll(STORE_READINGS).then(function (rows) { allReadings = rows || []; }),
+      DB.getAll('payments').then(function (rows) { allPayments = rows || []; })
     ]);
   }
 
@@ -508,7 +512,13 @@
       ? formatReading(prev.value, unit)
       : '—';
 
-    // Расход с прошлого раза: только если есть хотя бы одно показание
+    // Расход с прошлого раза: только если есть хотя бы одно показание.
+    // 7735031: пока начисление за текущий месяц не оплачено (нет оплаченного
+    // платежа «Коммунальные»), бейдж предупреждающий, а не зелёный.
+    var dueInfo = (window.ValuePack && window.ValuePack.calcMeterBillsDue)
+      ? window.ValuePack.calcMeterBillsDue(meters, allReadings, allPayments)
+      : { items: [] };
+    var isUnpaid = dueInfo.items.some(function (it) { return it.meterId === meter.id; });
     var consumptionHtml = '';
     var deltaForTariff = 0;
     if (isFlatRateMeter(meter)) {
@@ -519,7 +529,7 @@
           ? Number(window.ValuePack.calcConsumptionRub(meter, persons)).toFixed(2).replace('.', ',')
           : '';
         consumptionHtml =
-          '<span class="consumption-badge consumption-badge--ok">' +
+          '<span class="consumption-badge ' + (isUnpaid ? 'consumption-badge--warn' : 'consumption-badge--ok') + '">' +
             '<span>' + formatReading(persons, unit) + ' в месяц' +
               (flatCost ? '\u00A0·\u00A0<strong>' + flatCost + '\u00A0\u20BD</strong>' : '') +
             '</span>' +
@@ -534,7 +544,7 @@
         ? '\u00A0·\u00A0<strong>' + Number(window.ValuePack.calcConsumptionRub(meter, deltaForTariff)).toFixed(2).replace('.', ',') + '\u00A0\u20BD</strong>'
         : '';
       consumptionHtml =
-        '<span class="consumption-badge ' + (anomalous ? 'consumption-badge--warn' : 'consumption-badge--ok') + '">' +
+        '<span class="consumption-badge ' + ((anomalous || isUnpaid) ? 'consumption-badge--warn' : 'consumption-badge--ok') + '">' +
           '<span>' + formatConsumption(cons, unit) + ' за период' + costBadge + '</span>' +
         '</span>';
     } else if (last && typeof meter.initialValue === 'number') {
@@ -546,7 +556,7 @@
           ? '\u00A0·\u00A0<strong>' + Number(window.ValuePack.calcConsumptionRub(meter, deltaForTariff)).toFixed(2).replace('.', ',') + '\u00A0\u20BD</strong>'
           : '';
         consumptionHtml =
-          '<span class="consumption-badge consumption-badge--ok">' +
+          '<span class="consumption-badge ' + (isUnpaid ? 'consumption-badge--warn' : 'consumption-badge--ok') + '">' +
             '<span>' + formatConsumption(cons0, unit) + ' с начала учёта' + costBadge0 + '</span>' +
           '</span>';
       }
@@ -652,6 +662,7 @@
   function invalidate() {
     meters = [];
     allReadings = [];
+    allPayments = [];
     loading = false;
   }
 
@@ -1038,6 +1049,13 @@
           '<div class="form-error" id="e-date"></div>' +
         '</div>' +
 
+        '<div class="form-group">' +
+          '<label for="f-submitted" style="display:flex;align-items:flex-start;gap:10px;cursor:pointer;font-size:13px;line-height:1.35;">' +
+            '<input type="checkbox" id="f-submitted" name="submitted" style="width:18px;height:18px;margin-top:1px;flex:0 0 auto;">' +
+            '<span>Показания уже переданы в УК</span>' +
+          '</label>' +
+        '</div>' +
+
         '<div class="form-error" id="e-preview" role="status" style="min-height: 1.5rem;"></div>' +
         '<div class="form-error" id="e-save" role="alert"></div>' +
 
@@ -1200,11 +1218,13 @@
         ? Math.round((value - nbFinal.prevValue) * 10) / 10
         : 0);
 
+    var submittedBox = card.querySelector('#f-submitted');
     var readingData = {
       meterId: meterId,
       value: value,          // number (integer или 1 знак после запятой)
       date: date,            // YYYY-MM-DD, ISO
-      consumption: consumption
+      consumption: consumption,
+      submitted: Boolean(submittedBox && submittedBox.checked)
     };
     if (window.Family && window.Family.stampScope) {
       window.Family.stampScope(readingData, STORE_READINGS, false);

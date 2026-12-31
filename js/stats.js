@@ -923,12 +923,13 @@
    */
   function previousPeriodRange(range, period) {
     var start = new Date(range.start + 'T00:00:00');
-    var end = new Date(range.end + 'T00:00:00');
-    var days = Math.round((end - start) / 86400000) + 1;
     var monthsBack = period === '3months' ? 3 : (period === 'year' ? 12 : 1);
 
-    var prevStart = new Date(start.getFullYear(), start.getMonth() - monthsBack, start.getDate());
-    var prevEnd = new Date(prevStart.getTime() + (days - 1) * 86400000);
+    // 7734996: границы прошлого периода — календарные: он заканчивается
+    // за день до начала текущего (для декабря это 30 ноября, а не 1 декабря).
+    var prevEnd = new Date(start.getFullYear(), start.getMonth(), start.getDate() - 1);
+    var prevStart = new Date(start.getFullYear(), start.getMonth() - monthsBack, 1);
+    var prevDays = Math.round((prevEnd - prevStart) / 86400000) + 1;
 
     function toISO(d) {
       return d.getFullYear() + '-' +
@@ -936,7 +937,7 @@
              String(d.getDate()).padStart(2, '0');
     }
 
-    return { start: toISO(prevStart), end: toISO(prevEnd), days: days };
+    return { start: toISO(prevStart), end: toISO(prevEnd), days: prevDays };
   }
 
   /**
@@ -1110,7 +1111,7 @@
           '</div>' +
         '</div>' +
       '</div>' +
-      '<p class="pro-analytics__note">Сравниваются одинаковые по длине периоды (' +
+      '<p class="pro-analytics__note">Сравниваются календарные периоды (прошлый — ' +
         cmp.previous.days + ' дн.), чтобы начало месяца не выглядело «экономией».</p>' +
       '</div>';
   }

@@ -891,9 +891,21 @@
       save(card, close);
     });
 
-    // Фокус после завершения анимации появления
+    // Фокус после завершения анимации появления.
+    // 7735071: при активной клавиатуре прокручиваем поле названия в центр
+    // видимой области, чтобы курсор не оставался «за экраном».
     setTimeout(function () {
-      card.querySelector('#f-title').focus();
+      var titleInput = card.querySelector('#f-title');
+      if (!titleInput) { return; }
+      try { titleInput.focus({ preventScroll: true }); } catch (e) { try { titleInput.focus(); } catch (e2) {} }
+      setTimeout(function () {
+        if (document.activeElement !== titleInput) { return; }
+        try {
+          titleInput.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
+        } catch (e) {
+          try { titleInput.scrollIntoView(); } catch (e2) {}
+        }
+      }, 280);
     }, 260);
   }
 
