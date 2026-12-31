@@ -91,7 +91,7 @@ const createRes = await pageA.evaluate(async () => {
   await new Promise((r) => setTimeout(r, 600));
 
   const fam = await window.Family.activeFamily();
-  const invite = fam ? window.Family.inviteLink(fam) : '';
+  const invite = fam ? await window.Family.inviteLink(fam) : '';
   const parsedInvite = invite ? window.Family.parseInviteUrl(invite) : null;
   return {
     isActive: window.Family.isActive(),
@@ -105,8 +105,10 @@ const createRes = await pageA.evaluate(async () => {
 
 check('13.2.1 Семья создана, пользователь стал админом',
   createRes.isActive && createRes.name === 'Smith Family' && createRes.isAdmin, createRes);
-check('13.2.2 Сформирована валидная ссылка-приглашение',
-  Boolean(createRes.inviteLink && createRes.parsedInvite && createRes.parsedInvite.key === createRes.sharedDataKey),
+check('13.2.2 Ссылка-приглашение содержит только одноразовый токен, без ключа семьи и данных администратора',
+  Boolean(createRes.inviteLink && createRes.parsedInvite && createRes.parsedInvite.token &&
+    !createRes.parsedInvite.key && !createRes.parsedInvite.snap && !createRes.parsedInvite.from &&
+    !createRes.inviteLink.includes(createRes.sharedDataKey)),
   createRes);
 
 // Проверяем отображение семьи в шапке #home
@@ -156,19 +158,44 @@ await routeFamily(pageB);
 await pageB.goto(BASE + '/#home', { waitUntil: 'domcontentloaded' });
 await resetAll(pageB);
 
-// User B открывает приглашение от User A и подтверждает вступление
+// User B открывает приглашение и отправляет заявку — вступление только после одобрения администратора
 const inviteUrl = createRes.inviteLink;
 await pageB.goto(inviteUrl, { waitUntil: 'networkidle' });
-await pageB.waitForTimeout(900);
-if (await pageB.locator('[data-family-invite-confirm]').count()) {
+await pageB.waitForTimeout(700);
+const hadModal = await pageB.locator('[data-family-invite-confirm]').count();
+if (hadModal) {
   await pageB.click('[data-invite-choice="accept"]');
 }
-await pageB.waitForTimeout(1200);
+await pageB.waitForTimeout(900);
+
+const userBRequest = await pageB.evaluate(async () => {
+  const fam = await window.Family.activeFamily();
+  const pj = window.Family.pendingJoin ? window.Family.pendingJoin() : null;
+  return { isActive: window.Family.isActive(), hasFamily: Boolean(fam), pending: Boolean(pj && pj.token) };
+});
+check('13.3.1 User B отправил заявку и НЕ вступил до одобрения администратора',
+  hadModal === 1 && !userBRequest.isActive && userBRequest.pending, userBRequest);
+
+const userARequests = await pageA.evaluate(async () => {
+  await window.Family.syncNow({ silent: true });
+  const reqs = window.Family.inviteRequests ? window.Family.inviteRequests() : [];
+  return { count: reqs.length, name: reqs[0] ? reqs[0].name : '', token: reqs[0] ? reqs[0].token : '' };
+});
+check('13.3.2 Администратор увидел заявку на вступление после синхронизации',
+  userARequests.count === 1 && Boolean(userARequests.token), userARequests);
+
+const approveRes = await pageA.evaluate(async (token) => {
+  return window.Family.approveJoinRequest(token);
+}, userARequests.token);
+check('13.3.3 Администратор одобрил заявку', approveRes.ok === true, approveRes);
 
 const userBJoin = await pageB.evaluate(async () => {
+  const checkRes = await window.Family.checkPendingJoin();
   const fam = await window.Family.activeFamily();
   const payments = await window.DB.getAll('payments');
   return {
+    ok: checkRes.ok,
+    message: checkRes.message,
     isActive: window.Family.isActive(),
     name: window.Family.activeName(),
     isAdmin: window.Family.isAdmin(),
@@ -180,12 +207,48 @@ const userBJoin = await pageB.evaluate(async () => {
   };
 });
 
-check('13.3.1 User B успешно вступил в семью как member',
-  userBJoin.isActive && userBJoin.name === 'Smith Family' && userBJoin.isAdmin === false && userBJoin.role === 'member',
+check('13.3.4 User B после одобрения вступил в семью как member',
+  userBJoin.ok && userBJoin.isActive && userBJoin.name === 'Smith Family' &&
+  userBJoin.isAdmin === false && userBJoin.role === 'member',
   userBJoin);
-check('13.3.2 User B получил платёж «Интернет 500₽» со статусом pending',
+check('13.3.5 User B получил платёж «Интернет 500₽» со статусом pending',
   userBJoin.paymentsCount === 1 && userBJoin.paymentTitle === 'Интернет 500₽' && userBJoin.paymentStatus === 'pending',
   userBJoin);
+
+const inviteLifecycle = await pageA.evaluate(async (token) => {
+  const rec = await window.Family.readInviteRecord(token);
+  const parsedExpired = window.Family.parseInviteUrl(
+    window.location.origin + '/#family-invite?invite=' + token + '&exp=1');
+  return {
+    status: rec && rec.status,
+    payloadCleared: rec && rec.payload === null,
+    expired: parsedExpired && parsedExpired.expired
+  };
+}, userARequests.token);
+check('13.3.6 Приглашение одноразовое (consumed после вступления) и срок действия проверяется',
+  inviteLifecycle.status === 'consumed' && inviteLifecycle.payloadCleared === true &&
+  inviteLifecycle.expired === true, inviteLifecycle);
+
+const tamperRes = await pageB.evaluate(async () => {
+  const fam = await window.Family.activeFamily();
+  const me = window.Family.myUserId();
+  const adminId = fam.adminUserId;
+  const tampered = fam.members.map((m) => Object.assign({}, m, { role: m.userId === me ? 'admin' : 'member' }));
+  await window.DB.update('families', fam.id, { adminUserId: me, members: tampered });
+  const after = await window.Family.activeFamily(true);
+  const removeRes = await window.Family.removeMember(adminId);
+  const transferRes = await window.Family.transferAdmin(adminId);
+  return {
+    restoredAdmin: after.adminUserId === adminId,
+    role: window.Family.myRole(),
+    isAdmin: window.Family.isAdmin(),
+    removeOk: removeRes.ok,
+    transferOk: transferRes.ok
+  };
+});
+check('13.3.7 7733817: подмена ролей/администратора в IndexedDB не даёт удалять участников и менять роли',
+  tamperRes.restoredAdmin && tamperRes.role === 'member' && tamperRes.isAdmin === false &&
+  tamperRes.removeOk === false && tamperRes.transferOk === false, tamperRes);
 
 // Проверяем отображение иконки 👥 в списке платежей User B
 await pageB.goto(BASE + '/#payments', { waitUntil: 'networkidle' });

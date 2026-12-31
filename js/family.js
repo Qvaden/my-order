@@ -52,8 +52,17 @@
   /** @const {string} ключ localStorage: ожидающее приглашение без снимка */
   var KEY_PENDING_INVITE = 'myorder_family_pending_invite';
 
+  /** @const {string} ключ localStorage: отправленная заявка на вступление */
+  var KEY_PENDING_JOIN = 'myorder_family_pending_join';
+
   /** @const {string} ключ localStorage: можно вернуть семью после выхода */
   var KEY_LEAVE_UNDO = 'myorder_family_leave_undo';
+
+  /** @const {number} срок действия ссылки-приглашения (72 часа) */
+  var INVITE_TTL_MS = 72 * 60 * 60 * 1000;
+
+  /** Префикс localStorage: закреплённый администратор семьи (7733817) */
+  var ADMIN_PIN_PREFIX = 'myorder_family_admin_';
 
   /** @const {number} предел длины снимка семьи в ссылке-приглашении */
   var INVITE_SNAP_LIMIT = 3000;
@@ -116,6 +125,9 @@
 
   /** @type {?Promise<Object>} кэш активной семьи, чтобы не читать БД на каждый чих */
   var activeCache = null;
+
+  /** @type {Array<Object>} заявки на вступление (только для администратора) */
+  var inviteRequestsCache = [];
 
   /* ================================================================
      3. УТИЛИТЫ
@@ -197,6 +209,20 @@
   /** @param {string} key */
   function lsRemove(key) {
     try { localStorage.removeItem(key); } catch (err) { /* игнорируем */ }
+  }
+
+  /**
+   * 7733817: закрепляем администратора семьи вне IndexedDB. Правка записи
+   * семьи в JSON/IndexedDB не должна делать участника администратором.
+   * @param {string} familyId @returns {?string}
+   */
+  function getPinnedAdmin(familyId) {
+    return familyId ? lsGet(ADMIN_PIN_PREFIX + familyId) : null;
+  }
+
+  /** @param {string} familyId @param {string} userId */
+  function setPinnedAdmin(familyId, userId) {
+    if (familyId && userId) { lsSet(ADMIN_PIN_PREFIX + familyId, String(userId)); }
   }
 
   /**
@@ -305,6 +331,16 @@
           activeCache = null;
           return writeSetting(SET_ACTIVE, null).then(function () { return null; });
         }
+        // 7733817: если в IndexedDB подменили администратора/роли,
+        // возвращаем закреплённого администратора из localStorage.
+        var pinnedAdmin = getPinnedAdmin(fam.id);
+        if (!pinnedAdmin) {
+          pinnedAdmin = fam.adminUserId;
+          setPinnedAdmin(fam.id, pinnedAdmin);
+        } else if (String(pinnedAdmin) !== String(fam.adminUserId)) {
+          fam.adminUserId = pinnedAdmin;
+          window.DB.update('families', fam.id, { adminUserId: pinnedAdmin }).catch(function () {});
+        }
         var normalized = normalizeMembers(fam.members, fam.adminUserId);
         if (JSON.stringify(normalized) !== JSON.stringify(fam.members || [])) {
           fam.members = normalized;
@@ -342,6 +378,18 @@
   /** @returns {boolean} администрирует ли текущий пользователь семью */
   function isAdmin() {
     return myRole() === 'admin';
+  }
+
+  /**
+   * 7733817: администратор закреплён вне IndexedDB. Даже если подменить
+   * запись семьи в JSON/IndexedDB, управлять составом сможет только
+   * изначально закреплённый администратор.
+   * @returns {boolean}
+   */
+  function isRealAdmin() {
+    if (!activeCache || !isAdmin()) { return false; }
+    var pinned = getPinnedAdmin(activeCache.id);
+    return !pinned || String(pinned) === myUserId();
   }
 
   /**
@@ -405,6 +453,7 @@
       .then(function () { return writeSetting(SET_ACTIVE, family.id); })
       .then(function () {
         activeCache = family;
+        setPinnedAdmin(family.id, family.adminUserId);
         lsRemove(KEY_LEAVE_UNDO);
         clearPendingInvite();
         bind();
@@ -420,104 +469,83 @@
   }
 
   /**
-   * Ссылка-приглашение. Маршрут — hash, потому что VK Mini App открывает
-   * приложение по адресу вида https://vk.com/app1234567#..., и всё после
-   * решётки доходит до нас без сервера.
-   *
-   * Ключ в параметре `key` — это и есть sharedDataKey: человек, у которого
-   * есть ссылка, получает доступ к общему файлу. Поэтому ссылку нельзя
-   * публиковать публично — об этом прямо сказано в UI.
-   *
-   * @param {Object} family
-   * @returns {string}
+   * Канал для приглашений: запись приглашения и заявки хранится отдельно от
+   * общего файла семьи по одноразовому токену. Ссылка не содержит ни
+   * sharedDataKey, ни данных администратора (7733821).
+   * @returns {boolean}
    */
-  /**
-   * Компактный base64url для снимка семьи в hash ссылки-приглашения.
-   * @param {Object} snap @returns {string}
-   */
-  function encodeInviteSnapshot(snap) {
-    var json = JSON.stringify(snap);
-    var bin = unescape(encodeURIComponent(json));
-    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  function inviteChannelAvailable() {
+    return httpChannelAvailable() || vkCloudAvailable();
   }
 
-  /**
-   * @param {string} str @returns {?Object}
-   */
-  function decodeInviteSnapshot(str) {
-    try {
-      var b64 = String(str || '').replace(/-/g, '+').replace(/_/g, '/');
-      while (b64.length % 4) { b64 += '='; }
-      var json = decodeURIComponent(escape(atob(b64)));
-      var snap = JSON.parse(json);
-      return looksLikeFamilySnapshot(snap) ? snap : null;
-    } catch (err) {
-      return null;
-    }
+  /** @returns {string} случайный одноразовый токен приглашения */
+  function newInviteToken() {
+    return uuid().replace(/-/g, '') + Math.floor(Math.random() * 0xffffffff).toString(16).padStart(8, '0');
   }
 
-  function inviteLink(family, snapshot) {
-    if (!family) { return ''; }
-
-    var params = new URLSearchParams();
-    params.set('key', family.sharedDataKey);
-    params.set('from', family.adminUserId);
-    params.set('name', family.name);
-    // 7733821: приглашение живёт 72 часа
-    params.set('exp', String(Date.now() + 72 * 60 * 60 * 1000));
-
-    // 7733821: в ссылку кладём только метаданные семьи, без её записей
-    // и без полного состава. Данные администратора не утекают в Base64.
-    if (snapshot && looksLikeFamilySnapshot(snapshot)) {
-      try {
-        var adminMember = (snapshot.members || []).filter(function (m) {
-          return m && m.userId === family.adminUserId;
-        }).map(function (m) {
-          return { userId: m.userId, role: 'admin', name: m.name || '', joinedAt: m.joinedAt || '' };
-        });
-        var safeSnap = {
-          kind: 'myorder-family',
-          version: 1,
-          family: {
-            id: family.id,
-            sharedDataKey: family.sharedDataKey,
-            name: family.name,
-            adminUserId: family.adminUserId
-          },
-          members: adminMember,
-          data: {},
-          tombstones: {},
-          updatedAt: new Date().toISOString()
-        };
-        var encoded = encodeInviteSnapshot(safeSnap);
-        if (encoded && encoded.length <= INVITE_SNAP_LIMIT) {
-          params.set('snap', encoded);
-        }
-      } catch (err) { /* ссылка без снимка */ }
-    }
-
-    // Внутри VK идем на канонический адрес приложения; вне — на текущий
-    // документ (локальная разработка и браузерный режим)
-    var base;
+  /** @returns {string} база для hash-ссылки приглашения */
+  function inviteBaseUrl() {
     try {
       var p = new URLSearchParams(window.location.search);
       var appId = p.get('vk_app_id') || p.get('vk_ref') || '';
       var realId = /^[0-9]+$/.test(String(appId)) ? appId : null;
-      base = realId
+      return realId
         ? 'https://vk.com/app' + realId + '/#'
         : window.location.origin + window.location.pathname + '#';
     } catch (err) {
-      base = 'https://vk.com/app' + FALLBACK_APP_ID + '/#';
+      return 'https://vk.com/app' + FALLBACK_APP_ID + '/#';
     }
-
-    return base + INVITE_ROUTE + '?' + params.toString();
   }
 
   /**
-   * Разбирает адрес приглашения. Работает и с `#family-invite?...`, и с
-   * хвостом `?...&invite=<key>` (ВК умеет резать hash на своих редиректах).
+   * Создаёт одноразовое приглашение на 72 часа и возвращает ссылку.
+   * @param {Object} family
+   * @returns {Promise<string>}
+   */
+  function inviteLink(family) {
+    if (!family) { return Promise.resolve(''); }
+    if (!inviteChannelAvailable()) {
+      return Promise.reject(new Error('Приглашения по ссылке требуют облачный общий файл.'));
+    }
+    var token = newInviteToken();
+    var exp = Date.now() + INVITE_TTL_MS;
+    var record = {
+      kind: 'myorder-family-invite',
+      version: 1,
+      token: token,
+      familyName: family.name,
+      exp: exp,
+      createdAt: new Date().toISOString(),
+      status: 'open',
+      request: null
+    };
+    return transportWriteKey(token, record).then(function (res) {
+      if (!res || !res.ok) {
+        throw new Error((res && res.message) || 'Не удалось создать приглашение');
+      }
+      var now = Date.now();
+      var invites = (Array.isArray(family.invites) ? family.invites : []).filter(function (it) {
+        return it && it.id && it.exp > now;
+      });
+      if (invites.length >= 20) { invites = invites.slice(-19); }
+      invites.push({ id: token, exp: exp, createdAt: record.createdAt });
+      var next = Object.assign({}, family, { invites: invites });
+      return saveFamily(next).then(function () {
+        var params = new URLSearchParams();
+        params.set('invite', token);
+        params.set('name', family.name);
+        params.set('exp', String(exp));
+        return inviteBaseUrl() + INVITE_ROUTE + '?' + params.toString();
+      });
+    });
+  }
+
+  /**
+   * Разбирает адрес приглашения. Новый формат: `#family-invite?invite=<token>`
+   * (без ключа семьи, данных администратора и снимка). Старый формат с key
+   * поддерживается только для совместимости.
    * @param {string} [href]
-   * @returns {?{key: string, from: string, name: string}}
+   * @returns {?{token: string, key: string, from: string, name: string, snap: ?Object, exp: number, expired: boolean}}
    */
   function parseInviteUrl(href) {
     var raw = href || window.location.href;
@@ -530,14 +558,16 @@
     if (route !== INVITE_ROUTE) { return null; }
 
     var params = new URLSearchParams(qIdx === -1 ? '' : hash.slice(qIdx + 1));
-    var key = params.get('key') || params.get('invite');
-    if (!key) { return null; }
+    var token = params.get('invite') || '';
+    var legacyKey = params.get('key') || '';
+    if (!token && !legacyKey) { return null; }
+    if (token && !/^[0-9a-f]{16,64}$/i.test(token)) { return null; }
 
     var snap = null;
     var snapRaw = params.get('snap');
-    if (snapRaw) {
+    if (snapRaw && legacyKey) {
       snap = decodeInviteSnapshot(snapRaw);
-      if (snap && snap.family && snap.family.sharedDataKey && snap.family.sharedDataKey !== key) {
+      if (snap && snap.family && snap.family.sharedDataKey && snap.family.sharedDataKey !== legacyKey) {
         snap = null;
       }
     }
@@ -545,8 +575,15 @@
     var exp = Number(params.get('exp') || 0);
     var expired = Boolean(exp && Date.now() > exp);
 
-    return { key: key, from: params.get('from') || '', name: params.get('name') || '',
-      snap: snap, exp: exp || 0, expired: expired };
+    return {
+      token: token,
+      key: legacyKey,
+      from: legacyKey ? (params.get('from') || '') : '',
+      name: params.get('name') || '',
+      snap: snap,
+      exp: exp || 0,
+      expired: expired
+    };
   }
 
   /* ---------- Ожидающее приглашение и возврат после выхода ---------- */
@@ -574,6 +611,203 @@
 
   function clearPendingInvite() {
     lsRemove(KEY_PENDING_INVITE);
+  }
+
+  /* ---------- Заявка на вступление (одобрение администратора, 7733821) ---------- */
+
+  /**
+   * @returns {?{token: string, name: string, exp: number, sentAt: string}}
+   */
+  function pendingJoin() {
+    var raw = lsGet(KEY_PENDING_JOIN);
+    if (!raw) { return null; }
+    try {
+      var p = JSON.parse(raw);
+      if (p && typeof p.token === 'string' && p.token) {
+        return { token: p.token, name: p.name || '', exp: Number(p.exp || 0), sentAt: p.sentAt || '' };
+      }
+    } catch (err) { /* битый JSON */ }
+    return null;
+  }
+
+  function setPendingJoin(info) {
+    if (!info || !info.token) { return; }
+    lsSet(KEY_PENDING_JOIN, JSON.stringify({
+      token: info.token,
+      name: info.name || '',
+      exp: Number(info.exp || 0),
+      sentAt: info.sentAt || new Date().toISOString()
+    }));
+  }
+
+  function clearPendingJoin() {
+    lsRemove(KEY_PENDING_JOIN);
+  }
+
+  /**
+   * Читает запись приглашения по одноразовому токену.
+   * @param {string} token @returns {Promise<?Object>}
+   */
+  function readInviteRecord(token) {
+    if (!token || !inviteChannelAvailable()) { return Promise.resolve(null); }
+    return transportRead(token).then(function (rec) {
+      if (!rec || rec.kind !== 'myorder-family-invite' || rec.token !== token) { return null; }
+      return rec;
+    }).catch(function () { return null; });
+  }
+
+  /**
+   * @param {string} token @param {Object} rec @returns {Promise<Object>}
+   */
+  function writeInviteRecord(token, rec) {
+    if (!token || !rec) { return Promise.resolve({ ok: false, message: 'Нет данных приглашения' }); }
+    return transportWriteKey(token, rec);
+  }
+
+  /**
+   * Приглашённый отправляет заявку администратору. Ссылка одноразовая:
+   * повторно по ней может отправить заявку только тот же пользователь, пока
+   * она ожидает решения.
+   * @param {{token: string, name?: string, exp?: number}} info
+   * @returns {Promise<{ok: boolean, message: string}>}
+   */
+  function sendJoinRequest(info) {
+    if (!info || !info.token) {
+      return Promise.resolve({ ok: false, message: 'Ссылка приглашения неполная.' });
+    }
+    var me = myUserId();
+    return readInviteRecord(info.token).then(function (rec) {
+      if (!rec) {
+        return { ok: false, message: 'Ссылка-приглашение недействительна или уже использована.' };
+      }
+      if (rec.exp && Date.now() > rec.exp) {
+        return { ok: false, message: 'Срок действия приглашения истёк. Попросите администратора создать новую ссылку.' };
+      }
+      if (rec.status === 'pending' && rec.request && rec.request.userId === me) {
+        setPendingJoin({ token: info.token, name: rec.familyName || info.name || '', exp: rec.exp || info.exp || 0, sentAt: rec.request.requestedAt });
+        return { ok: true, message: 'Заявка уже отправлена и ожидает одобрения администратора.' };
+      }
+      if (rec.status !== 'open' || rec.request) {
+        return { ok: false, message: 'Эта ссылка-приглашение уже использована.' };
+      }
+      var updated = Object.assign({}, rec, {
+        status: 'pending',
+        request: {
+          userId: me,
+          name: myDisplayName(),
+          requestedAt: new Date().toISOString()
+        }
+      });
+      return writeInviteRecord(info.token, updated).then(function (res) {
+        if (!res || !res.ok) {
+          return { ok: false, message: 'Не удалось отправить заявку: ' + ((res && res.message) || 'нет связи') };
+        }
+        setPendingJoin({
+          token: info.token,
+          name: rec.familyName || info.name || '',
+          exp: rec.exp || info.exp || 0,
+          sentAt: updated.request.requestedAt
+        });
+        return { ok: true, message: 'Заявка отправлена. Вступить в семью можно после одобрения администратора.' };
+      });
+    }).catch(function (err) {
+      return { ok: false, message: 'Не удалось отправить заявку: ' + (err && err.message || err) };
+    });
+  }
+
+  /**
+   * Вступает в семью по одобренному приглашению: администратор уже положил
+   * в запись приглашения снимок семьи и подтвердил user_id заявителя.
+   * @param {Object} rec @param {string} token
+   * @returns {Promise<{ok: boolean, message: string}>}
+   */
+  function consumeApprovedInvite(rec, token) {
+    var payload = rec && rec.payload;
+    if (!looksLikeFamilySnapshot(payload)) {
+      return Promise.resolve({ ok: false, message: 'Приглашение повреждено. Попросите администратора создать новую ссылку.' });
+    }
+    var me = myUserId();
+    var fam = {
+      id: payload.family.id,
+      sharedDataKey: payload.family.sharedDataKey,
+      name: payload.family.name,
+      adminUserId: payload.family.adminUserId,
+      members: normalizeMembers(payload.members, payload.family.adminUserId),
+      createdAt: payload.family.createdAt || payload.updatedAt,
+      updatedAt: payload.updatedAt,
+      invites: []
+    };
+    if (!fam.members.some(function (m) { return m.userId === me; })) {
+      return Promise.resolve({ ok: false, message: 'Администратор ещё не подтвердил вступление.' });
+    }
+    return window.DB.get('families', fam.id)
+      .then(function (existing) {
+        if (existing) { return window.DB.update('families', fam.id, fam); }
+        return window.DB.add('families', fam);
+      })
+      .then(function () { return writeSetting(SET_ACTIVE, fam.id); })
+      .then(function () {
+        activeCache = fam;
+        setPinnedAdmin(fam.id, fam.adminUserId);
+        return mergeRemote(payload, {});
+      })
+      .then(function () {
+        var consumed = {
+          kind: 'myorder-family-invite',
+          version: 1,
+          token: token,
+          familyName: rec.familyName,
+          exp: rec.exp,
+          status: 'consumed',
+          consumedAt: new Date().toISOString(),
+          request: null,
+          payload: null
+        };
+        return writeInviteRecord(token, consumed).catch(function () { return null; });
+      })
+      .then(function () {
+        clearPendingJoin();
+        lsRemove(KEY_LEAVE_UNDO);
+        if (isPro()) { bind(); }
+        return { ok: true, message: 'Вы в семье «' + fam.name + '».' };
+      })
+      .catch(function (err) {
+        return { ok: false, message: 'Не удалось вступить в семью: ' + (err && err.message || err) };
+      });
+  }
+
+  /**
+   * Проверяет, одобрил ли администратор отправленную заявку.
+   * @returns {Promise<{ok: boolean, pending?: boolean, message: string}>}
+   */
+  function checkPendingJoin() {
+    var p = pendingJoin();
+    if (!p) { return Promise.resolve({ ok: false, message: 'Нет отправленной заявки.' }); }
+    return readInviteRecord(p.token).then(function (rec) {
+      if (!rec) {
+        clearPendingJoin();
+        return { ok: false, message: 'Приглашение больше недействительно.' };
+      }
+      var me = myUserId();
+      if (rec.status === 'approved' && rec.approvedUserId === me && rec.payload) {
+        return consumeApprovedInvite(rec, p.token);
+      }
+      if (rec.status === 'rejected') {
+        clearPendingJoin();
+        return { ok: false, message: 'Администратор отклонил заявку.' };
+      }
+      if (rec.status === 'consumed') {
+        clearPendingJoin();
+        return { ok: false, message: 'Приглашение уже использовано.' };
+      }
+      if (rec.exp && Date.now() > rec.exp) {
+        clearPendingJoin();
+        return { ok: false, message: 'Срок действия приглашения истёк.' };
+      }
+      return { ok: false, pending: true, message: 'Заявка ещё на рассмотрении у администратора.' };
+    }).catch(function (err) {
+      return { ok: false, message: 'Не удалось проверить заявку: ' + (err && err.message || err) };
+    });
   }
 
   /**
@@ -1018,11 +1252,11 @@
    * Пишет снимок в общий канал.
    * @param {Object} payload @returns {Promise<{ok: boolean, channel: string, message: string}>}
    */
-  function transportWrite(payload) {
+  function transportWriteKey(key, payload) {
     var json = JSON.stringify(payload);
 
     if (httpChannelAvailable()) {
-      return fetch(httpUrl(payload.family.sharedDataKey), {
+      return fetch(httpUrl(key), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: json
@@ -1036,12 +1270,17 @@
     }
 
     if (vkCloudAvailable() && (!familyFileHandle || familyFileHandle && familyFileHandle.isVkCloud)) {
-      return vkCloudWrite(payload.family && payload.family.sharedDataKey, json)
+      return vkCloudWrite(key, json)
         .then(function (res) { return { ok: res.ok, channel: 'vk', message: res.message }; });
     }
 
     if (!familyFileHandle) {
       return Promise.resolve({ ok: false, channel: 'none', message: 'Сначала выберите общий файл семьи в облаке.' });
+    }
+
+    var familyKey = payload && payload.family && payload.family.sharedDataKey;
+    if (key !== familyKey) {
+      return Promise.resolve({ ok: false, channel: 'file', message: 'Для приглашений по ссылке нужен облачный общий файл.' });
     }
 
     return ensurePermission(familyFileHandle, 'readwrite').then(function (granted) {
@@ -1055,6 +1294,11 @@
       familyFileHandle = null;
       return { ok: false, channel: 'file', message: 'Не удалось записать общий файл: ' + (err && err.message || err) };
     });
+  }
+
+  function transportWrite(payload) {
+    var key = payload && payload.family ? payload.family.sharedDataKey : null;
+    return transportWriteKey(key, payload);
   }
 
   /**
@@ -1074,6 +1318,10 @@
     }
 
     if (!familyFileHandle) {
+      if (vkCloudAvailable()) { return vkCloudRead(key); }
+      return Promise.resolve(null);
+    }
+    if (activeCache && key !== activeCache.sharedDataKey) {
       if (vkCloudAvailable()) { return vkCloudRead(key); }
       return Promise.resolve(null);
     }
@@ -1490,7 +1738,9 @@
           toast('Семья обновила данные: ' + changed + ' ' +
             plural(changed, 'изменение', 'изменения', 'изменений'), 'success');
         }
-        return { ok: true, found: true, stats: stats, message: '' };
+        return refreshInviteRequests().then(function () {
+          return { ok: true, found: true, stats: stats, message: '' };
+        });
       });
     }).catch(function (err) {
       var message = (err && err.message) || 'ошибка чтения';
@@ -1659,6 +1909,10 @@
       return Promise.resolve(true);
     }
 
+    if (invite.token) {
+      return handleTokenInvite(invite);
+    }
+
     // 7734688: до явного согласия ничего не пишем в базу и не переключаем
     // семью. Показываем, кто и куда приглашает.
     return confirmJoinInvite(invite).then(function (accepted) {
@@ -1700,6 +1954,72 @@
   }
 
   /**
+   * Обработка нового приглашения по одноразовому токену (7733821):
+   * одобрение администратора, срок действия, без данных администратора.
+   * @param {Object} invite
+   * @returns {Promise<boolean>}
+   */
+  function handleTokenInvite(invite) {
+    var failUi = function (message) {
+      cleanInviteUrl('backup');
+      toast(message, 'error');
+      return true;
+    };
+    return readInviteRecord(invite.token).then(function (rec) {
+      if (!rec) {
+        return failUi('Ссылка-приглашение недействительна или уже использована.');
+      }
+      if (rec.exp && Date.now() > rec.exp) {
+        return failUi('Срок действия приглашения истёк. Попросите администратора создать новую ссылку.');
+      }
+      var me = myUserId();
+      if (rec.status === 'approved' && rec.approvedUserId === me && rec.payload) {
+        return consumeApprovedInvite(rec, invite.token).then(function (res) {
+          cleanInviteUrl('backup');
+          toast(res.message, res.ok ? 'success' : 'error');
+          if (res.ok && window.App) {
+            if (window.App.renderSection) { window.App.renderSection('backup'); }
+            else if (window.App.navigate) { window.App.navigate('backup'); }
+          }
+          return true;
+        });
+      }
+      if (rec.status === 'pending' && rec.request && rec.request.userId === me) {
+        setPendingJoin({ token: invite.token, name: rec.familyName || invite.name || '', exp: rec.exp || invite.exp || 0, sentAt: rec.request.requestedAt });
+        cleanInviteUrl('backup');
+        toast('Заявка уже отправлена и ожидает одобрения администратора.', 'info');
+        if (window.App && window.App.renderSection) { window.App.renderSection('backup'); }
+        return true;
+      }
+      if (rec.status !== 'open' || rec.request) {
+        return failUi('Эта ссылка-приглашение уже использована.');
+      }
+      var info = {
+        token: invite.token,
+        name: rec.familyName || invite.name || 'Без названия',
+        exp: rec.exp || invite.exp || 0
+      };
+      return confirmJoinInvite(info).then(function (accepted) {
+        cleanInviteUrl('backup');
+        if (!accepted) {
+          toast('Вступление в семью отменено.', 'info');
+          return true;
+        }
+        return sendJoinRequest(info).then(function (res) {
+          toast(res.message, res.ok ? 'success' : 'error');
+          if (window.App) {
+            if (window.App.renderSection) { window.App.renderSection('backup'); }
+            else if (window.App.navigate) { window.App.navigate('backup'); }
+          }
+          return true;
+        });
+      });
+    }).catch(function (err) {
+      return failUi('Не удалось открыть приглашение: ' + (err && err.message || err));
+    });
+  }
+
+  /**
    * Модальное подтверждение вступления в семью (7734688).
    * @param {Object} invite
    * @returns {Promise<boolean>}
@@ -1708,7 +2028,6 @@
     if (typeof document === 'undefined' || !document.body) { return Promise.resolve(false); }
     return new Promise(function (resolve) {
       var name = invite.name || 'Без названия';
-      var from = invite.from ? (' (VK ID ' + invite.from + ')') : '';
       var overlay = document.createElement('div');
       overlay.className = 'modal-overlay';
       overlay.setAttribute('role', 'dialog');
@@ -1718,11 +2037,11 @@
       card.className = 'modal-content';
       card.innerHTML =
         '<h2 class="modal-content__title">Приглашение в семью</h2>' +
-        '<p class="modal-content__text">Вас приглашают в семью «' + escapeHtmlText(name) + '»' +
-          escapeHtmlText(from) + '. Общие записи семьи станут доступны после вступления.</p>' +
+        '<p class="modal-content__text">Вас приглашают в семью «' + escapeHtmlText(name) + '». ' +
+          'После отправки заявки администратор должен её одобрить — только тогда общие записи семьи станут доступны.</p>' +
         '<div style="display:flex;gap:var(--space-2);margin-top:var(--space-4);">' +
           '<button type="button" class="btn btn--secondary flex-1" data-invite-choice="cancel">Отмена</button>' +
-          '<button type="button" class="btn btn--primary flex-1" data-invite-choice="accept">Вступить</button>' +
+          '<button type="button" class="btn btn--primary flex-1" data-invite-choice="accept">Отправить заявку</button>' +
         '</div>';
       overlay.appendChild(card);
       document.body.appendChild(overlay);
@@ -1751,6 +2070,147 @@
   }
 
   /* ================================================================
+     11.1 ПРИГЛАШЕНИЯ И ЗАЯВКИ (АДМИНИСТРАТОР, 7733821)
+     ================================================================ */
+
+  /** @returns {Array<Object>} заявки на вступление, ожидающие решения */
+  function inviteRequests() {
+    return inviteRequestsCache.slice();
+  }
+
+  /**
+   * Перечитывает записи активных приглашений и собирает ожидающие заявки.
+   * @returns {Promise<Array<Object>>}
+   */
+  function refreshInviteRequests() {
+    if (!activeCache || !window.DB) {
+      inviteRequestsCache = [];
+      return Promise.resolve([]);
+    }
+    if (!isRealAdmin()) {
+      inviteRequestsCache = [];
+      return Promise.resolve([]);
+    }
+    var now = Date.now();
+    var invites = (Array.isArray(activeCache.invites) ? activeCache.invites : []).filter(function (it) {
+      return it && it.id && (!it.exp || it.exp > now);
+    }).slice(-20);
+    if (!invites.length) {
+      inviteRequestsCache = [];
+      return Promise.resolve([]);
+    }
+    return Promise.all(invites.map(function (inv) {
+      return readInviteRecord(inv.id).then(function (rec) { return { inv: inv, rec: rec }; });
+    })).then(function (list) {
+      var reqs = [];
+      list.forEach(function (x) {
+        var rec = x.rec;
+        if (!rec || rec.status !== 'pending' || !rec.request || !rec.request.userId) { return; }
+        if (rec.exp && Date.now() > rec.exp) { return; }
+        reqs.push({
+          token: x.inv.id,
+          userId: String(rec.request.userId),
+          name: String(rec.request.name || 'Участник').replace(/[<>]/g, '').slice(0, 60),
+          requestedAt: rec.request.requestedAt || '',
+          familyName: rec.familyName || ''
+        });
+      });
+      var before = JSON.stringify(inviteRequestsCache);
+      inviteRequestsCache = reqs;
+      if (before !== JSON.stringify(reqs)) {
+        try { window.dispatchEvent(new CustomEvent('family:requests')); } catch (err) { /* ок */ }
+      }
+      return reqs;
+    }).catch(function () { return inviteRequestsCache.slice(); });
+  }
+
+  /**
+   * Одобряет заявку: добавляет участника в семью и кладёт снимок семьи в
+   * запись приглашения (одноразово, только для этого user_id).
+   * @param {string} token @returns {Promise<{ok: boolean, message: string}>}
+   */
+  function approveJoinRequest(token) {
+    if (!activeCache) { return Promise.resolve({ ok: false, message: 'Вы не в семье.' }); }
+    if (!isRealAdmin()) { return Promise.resolve({ ok: false, message: 'Одобрять заявки может только администратор.' }); }
+    return readInviteRecord(token).then(function (rec) {
+      if (!rec) { return { ok: false, message: 'Приглашение не найдено.' }; }
+      if (rec.exp && Date.now() > rec.exp) { return { ok: false, message: 'Срок действия приглашения истёк.' }; }
+      if (rec.status !== 'pending' || !rec.request || !rec.request.userId) {
+        return { ok: false, message: 'Заявка уже обработана или не найдена.' };
+      }
+      var req = rec.request;
+      var uid = String(req.userId);
+      var next = Object.assign({}, activeCache);
+      next.members = (activeCache.members || []).slice();
+      if (!next.members.some(function (m) { return m.userId === uid; })) {
+        next.members.push({
+          userId: uid,
+          role: 'member',
+          name: String(req.name || 'Участник').replace(/[<>]/g, '').slice(0, 60),
+          joinedAt: new Date().toISOString()
+        });
+      }
+      next.updatedAt = new Date().toISOString();
+      return saveFamily(next).then(function () {
+        return buildFamilySnapshot().then(function (snap) {
+          var updated = Object.assign({}, rec, {
+            status: 'approved',
+            approvedUserId: uid,
+            approvedAt: new Date().toISOString(),
+            payload: snap
+          });
+          return writeInviteRecord(token, updated).then(function (w) {
+            if (!w || !w.ok) {
+              return { ok: false, message: 'Не удалось передать приглашение: ' + ((w && w.message) || 'нет связи') };
+            }
+            return transportWrite(snap).then(function (pushRes) {
+              return refreshInviteRequests().then(function () {
+                return {
+                  ok: true,
+                  message: 'Участник ' + (req.name || '') + ' добавлен в семью.' +
+                    (pushRes && pushRes.ok ? '' : ' Общий файл обновится при синхронизации.')
+                };
+              });
+            });
+          });
+        });
+      });
+    }).catch(function (err) {
+      return { ok: false, message: 'Не удалось одобрить заявку: ' + (err && err.message || err) };
+    });
+  }
+
+  /**
+   * Отклоняет заявку; ссылка после этого одноразово закрыта.
+   * @param {string} token @returns {Promise<{ok: boolean, message: string}>}
+   */
+  function rejectJoinRequest(token) {
+    if (!activeCache) { return Promise.resolve({ ok: false, message: 'Вы не в семье.' }); }
+    if (!isRealAdmin()) { return Promise.resolve({ ok: false, message: 'Отклонять заявки может только администратор.' }); }
+    return readInviteRecord(token).then(function (rec) {
+      if (!rec || rec.status !== 'pending' || !rec.request) {
+        return { ok: false, message: 'Заявка уже обработана или не найдена.' };
+      }
+      var updated = Object.assign({}, rec, {
+        status: 'rejected',
+        rejectedAt: new Date().toISOString(),
+        request: null,
+        payload: null
+      });
+      return writeInviteRecord(token, updated).then(function (w) {
+        if (!w || !w.ok) {
+          return { ok: false, message: 'Не удалось отклонить заявку: ' + ((w && w.message) || 'нет связи') };
+        }
+        return refreshInviteRequests().then(function () {
+          return { ok: true, message: 'Заявка отклонена.' };
+        });
+      });
+    }).catch(function (err) {
+      return { ok: false, message: 'Не удалось отклонить заявку: ' + (err && err.message || err) };
+    });
+  }
+
+  /* ================================================================
      12. УПРАВЛЕНИЕ СОСТАВОМ
      ================================================================ */
 
@@ -1767,7 +2227,7 @@
    */
   function removeMember(userId) {
     if (!activeCache) { return Promise.resolve({ ok: false, message: 'Вы не в семье.' }); }
-    if (!isAdmin()) { return Promise.resolve({ ok: false, message: 'Управлять составом может только администратор.' }); }
+    if (!isRealAdmin()) { return Promise.resolve({ ok: false, message: 'Управлять составом может только администратор.' }); }
     if (userId === activeCache.adminUserId) {
       return Promise.resolve({ ok: false, message: 'Администратора нельзя удалить из семьи.' });
     }
@@ -1803,7 +2263,7 @@
    */
   function transferAdmin(newAdminId) {
     if (!activeCache) { return Promise.resolve({ ok: false, message: 'Вы не в семье.' }); }
-    if (!isAdmin()) { return Promise.resolve({ ok: false, message: 'Передать управление может только администратор.' }); }
+    if (!isRealAdmin()) { return Promise.resolve({ ok: false, message: 'Передать управление может только администратор.' }); }
     var me = myUserId();
     var targetId = String(newAdminId || '');
     if (!targetId || targetId === me) {
@@ -1823,6 +2283,7 @@
 
     return saveFamily(next)
       .then(function () {
+        setPinnedAdmin(next.id || activeCache.id, targetId);
         return buildFamilySnapshot().then(function (snap) {
           snap.family.adminUserId = targetId;
           snap.members = next.members;
@@ -1876,6 +2337,7 @@
       .then(function () { return writeSetting(SET_ACTIVE, null); })
       .then(function () {
         activeCache = null;
+        inviteRequestsCache = [];
         lsRemove('myorder_family_last_push');
         lsRemove('myorder_family_last_pull');
         // Наши общие записи перестают быть общими: человек уходит со своими
@@ -2169,6 +2631,15 @@
     pendingInvite: pendingInvite,
     completePendingInvite: completePendingInvite,
     clearPendingInvite: clearPendingInvite,
+    pendingJoin: pendingJoin,
+    clearPendingJoin: clearPendingJoin,
+    sendJoinRequest: sendJoinRequest,
+    checkPendingJoin: checkPendingJoin,
+    readInviteRecord: readInviteRecord,
+    inviteRequests: inviteRequests,
+    refreshInviteRequests: refreshInviteRequests,
+    approveJoinRequest: approveJoinRequest,
+    rejectJoinRequest: rejectJoinRequest,
     downloadFamilySnapshot: function (snap) {
       var key = snap && snap.family && snap.family.sharedDataKey;
       return downloadFamilyJson(JSON.stringify(snap || {}),

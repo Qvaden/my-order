@@ -946,6 +946,26 @@
     var isAdmin = Boolean(window.Family && window.Family.isAdmin && window.Family.isAdmin());
     var members = inFam && window.Family.memberRows ? window.Family.memberRows() : [];
     var transport = window.Family && window.Family.transportInfo ? window.Family.transportInfo() : { channel: 'none', label: '' };
+    var requests = isAdmin && window.Family && window.Family.inviteRequests ? window.Family.inviteRequests() : [];
+    var requestsHtml = requests.length
+      ? '<div class="family-requests-box" style="margin-bottom:var(--space-3);">' +
+          '<div class="family-members-title">Заявки на вступление (' + requests.length + ')</div>' +
+          requests.map(function (r) {
+            return '<div class="family-member-row" data-request-row="' + esc(r.token) + '">' +
+              '<div class="family-member-row__info">' +
+                '<span class="family-member-row__name">' + esc(r.name) + '</span>' +
+                '<span class="family-member__badge">Ожидает одобрения</span>' +
+              '</div>' +
+              '<div style="display:flex;gap:var(--space-2);">' +
+                '<button type="button" class="btn btn--primary btn--xs" data-family-action="approve-request" ' +
+                  'data-invite-token="' + esc(r.token) + '">Принять</button>' +
+                '<button type="button" class="btn btn--secondary btn--xs" data-family-action="reject-request" ' +
+                  'data-invite-token="' + esc(r.token) + '">Отклонить</button>' +
+              '</div>' +
+            '</div>';
+          }).join('') +
+        '</div>'
+      : '';
 
     if (!inFam) {
       var pending = window.Family && window.Family.pendingInvite ? window.Family.pendingInvite() : null;
@@ -960,6 +980,19 @@
             '</button>' +
             '<button type="button" class="btn btn--secondary w-full" data-family-action="cancel-pending" ' +
               'style="margin-top:var(--space-2);">Отмена</button>' +
+          '</div>'
+        : '';
+      var pj = window.Family && window.Family.pendingJoin ? window.Family.pendingJoin() : null;
+      var joinPendingHtml = pj
+        ? '<div class="backup-family__pending" style="margin-bottom:var(--space-3);">' +
+            '<p class="backup-section__desc">Заявка на вступление в семью' +
+              (pj.name ? ' «' + esc(pj.name) + '»' : '') + ' отправлена и ожидает одобрения администратора. ' +
+              'Вступление станет доступно после подтверждения.</p>' +
+            '<button type="button" class="btn btn--primary w-full" data-family-action="check-pending">' +
+              'Проверить одобрение' +
+            '</button>' +
+            '<button type="button" class="btn btn--secondary w-full" data-family-action="cancel-join" ' +
+              'style="margin-top:var(--space-2);">Отменить заявку</button>' +
           '</div>'
         : '';
       var undoInfo = window.Family && window.Family.canUndoLeave && window.Family.canUndoLeave()
@@ -982,6 +1015,7 @@
             'Ведите коммунальные платежи, показания счётчиков и общие дела вместе с близкими. Синхронизация через общий файл.' +
           '</p>' +
           pendingHtml +
+          joinPendingHtml +
           undoHtml +
           '<div class="backup-family__create-form">' +
             '<div class="premium-input-wrap" style="margin-bottom:var(--space-3);">' +
@@ -1023,6 +1057,7 @@
         '<p class="backup-section__desc">' +
           'Общие списки и счётчики синхронизируются между участниками. Ваши личные заметки и документы остаются только у вас.' +
         '</p>' +
+        requestsHtml +
         '<div class="family-members-box">' +
           '<div class="family-members-title">Участники (' + members.length + ')</div>' +
           membersHtml +
@@ -2770,6 +2805,29 @@
       });
     }
 
+    var checkPendingBtn = el.querySelector('[data-family-action="check-pending"]');
+    if (checkPendingBtn) {
+      checkPendingBtn.addEventListener('click', handleFamilyCheckPending);
+    }
+
+    var cancelJoinBtn = el.querySelector('[data-family-action="cancel-join"]');
+    if (cancelJoinBtn) {
+      cancelJoinBtn.addEventListener('click', function () {
+        if (window.Family && window.Family.clearPendingJoin) { window.Family.clearPendingJoin(); }
+        render();
+      });
+    }
+
+    var approveBtns = el.querySelectorAll('[data-family-action="approve-request"]');
+    for (var ai = 0; ai < approveBtns.length; ai++) {
+      approveBtns[ai].addEventListener('click', handleFamilyApproveRequest);
+    }
+
+    var rejectBtns = el.querySelectorAll('[data-family-action="reject-request"]');
+    for (var ri = 0; ri < rejectBtns.length; ri++) {
+      rejectBtns[ri].addEventListener('click', handleFamilyRejectRequest);
+    }
+
     var removeBtns = el.querySelectorAll('[data-family-action="remove-member"]');
     for (var i = 0; i < removeBtns.length; i++) {
       removeBtns[i].addEventListener('click', handleFamilyRemoveMember);
@@ -2805,46 +2863,35 @@
     if (!isPro()) { denyPro(el, 'family'); return; }
     if (!window.Family) return;
 
+    if (window.Family.isAdmin && !window.Family.isAdmin()) {
+      showStatus(el, 'family', 'Создавать приглашения может только администратор семьи.', 'error');
+      return;
+    }
+
     window.Family.activeFamily().then(function (fam) {
       if (!fam) { return null; }
-      // 7733349: в Сети у получателя нет доступа к общему файлу админа,
-      // поэтому короткий снимок семьи кладём прямо в ссылку. Если семья
-      // большая — ссылка остаётся без снимка, а файл семьи скачиваем.
-      return window.Family.buildFamilySnapshot().then(function (snap) {
-        return { fam: fam, snap: snap };
-      }).catch(function () {
-        return { fam: fam, snap: null };
+      return window.Family.inviteLink(fam).then(function (link) {
+        var linkBox = el.querySelector('[data-family-invite]');
+        if (linkBox) {
+          linkBox.textContent = link;
+          linkBox.hidden = false;
+        }
+        var note = 'Ссылка-приглашение действует 72 часа и только для одного участника. ' +
+          'После открытия ссылки администратор должен одобрить заявку.';
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          return navigator.clipboard.writeText(link).then(function () {
+            showStatus(el, 'family', 'Ссылка скопирована. ' + note, 'ok');
+            if (window.VK && window.VK.notify) {
+              window.VK.notify('Ссылка-приглашение скопирована', 'success');
+            }
+          }).catch(function () {
+            showStatus(el, 'family', note, 'info');
+          });
+        }
+        showStatus(el, 'family', note, 'info');
       });
-    }).then(function (res) {
-      if (!res) { return; }
-      var link = window.Family.inviteLink(res.fam, res.snap);
-      var parsed = window.Family.parseInviteUrl ? window.Family.parseInviteUrl(link) : null;
-      var hasSnap = Boolean(parsed && parsed.snap);
-      var linkBox = el.querySelector('[data-family-invite]');
-      if (linkBox) {
-        linkBox.textContent = link;
-        linkBox.hidden = false;
-      }
-      var note = hasSnap
-        ? 'Ссылка скопирована'
-        : 'Семья большая: данные в ссылку не поместились. Мы скачали файл семьи — отправьте его вместе со ссылкой, получатель загрузит файл по ссылке.';
-      if (!hasSnap && res.snap && window.Family.downloadFamilySnapshot) {
-        window.Family.downloadFamilySnapshot(res.snap);
-      }
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        navigator.clipboard.writeText(link).then(function () {
-          showStatus(el, 'family', note, hasSnap ? 'ok' : 'info');
-          if (window.VK && window.VK.notify) {
-            window.VK.notify(hasSnap ? 'Ссылка-приглашение скопирована' : 'Ссылка скопирована, файл семьи скачан',
-              hasSnap ? 'success' : 'info');
-          }
-        }).catch(function () {
-          showStatus(el, 'family', hasSnap ? 'Ссылка для приглашения показана ниже'
-            : note, 'info');
-        });
-      } else {
-        showStatus(el, 'family', hasSnap ? 'Ссылка для приглашения показана ниже' : note, 'info');
-      }
+    }).catch(function (err) {
+      showStatus(el, 'family', 'Не удалось создать приглашение: ' + (err && err.message || err), 'error');
     });
   }
 
@@ -2867,8 +2914,14 @@
         showStatus(el, 'family', (res && res.message) || 'Синхронизация не выполнена.', 'error');
         return;
       }
-      render();
-      showStatus(el, 'family', 'Синхронизация завершена.', 'ok');
+      var refresh = window.Family.refreshInviteRequests
+        ? window.Family.refreshInviteRequests()
+        : Promise.resolve([]);
+      return refresh.then(function () {
+        render();
+        var cur = getAppEl();
+        if (cur) { showStatus(cur, 'family', 'Синхронизация завершена.', 'ok'); }
+      });
     }).catch(function (err) {
       showStatus(el, 'family', 'Ошибка синхронизации: ' + (err && err.message || err), 'error');
     });
@@ -3069,6 +3122,68 @@
         showStatus(el, 'family', res.message, 'info');
       } else {
         showStatus(el, 'family', (res && res.message) || 'Не удалось вступить в семью.', 'error');
+      }
+    });
+  }
+
+  function handleFamilyCheckPending() {
+    var el = getAppEl();
+    if (!el) return;
+    if (!isPro()) { denyPro(el, 'family'); return; }
+    if (!window.Family || !window.Family.checkPendingJoin) return;
+
+    window.Family.checkPendingJoin().then(function (res) {
+      if (res && res.ok) {
+        pendingStatus = { key: 'family', msg: res.message, level: 'ok' };
+        render();
+      } else {
+        var cur = getAppEl();
+        if (cur) {
+          showStatus(cur, 'family', (res && res.message) || 'Не удалось проверить заявку.',
+            res && res.pending ? 'info' : 'error');
+        }
+      }
+    });
+  }
+
+  function handleFamilyApproveRequest(e) {
+    var el = getAppEl();
+    if (!el) return;
+    if (!window.Family || !window.Family.approveJoinRequest) return;
+    var btn = e.target.closest('[data-family-action="approve-request"]');
+    if (!btn) return;
+    var token = btn.getAttribute('data-invite-token');
+    if (!token) return;
+    btn.disabled = true;
+    window.Family.approveJoinRequest(token).then(function (res) {
+      if (res && res.ok) {
+        pendingStatus = { key: 'family', msg: res.message, level: 'ok' };
+        render();
+      } else {
+        btn.disabled = false;
+        var cur = getAppEl();
+        if (cur) { showStatus(cur, 'family', (res && res.message) || 'Не удалось одобрить заявку.', 'error'); }
+      }
+    });
+  }
+
+  function handleFamilyRejectRequest(e) {
+    var el = getAppEl();
+    if (!el) return;
+    if (!window.Family || !window.Family.rejectJoinRequest) return;
+    var btn = e.target.closest('[data-family-action="reject-request"]');
+    if (!btn) return;
+    var token = btn.getAttribute('data-invite-token');
+    if (!token) return;
+    btn.disabled = true;
+    window.Family.rejectJoinRequest(token).then(function (res) {
+      if (res && res.ok) {
+        pendingStatus = { key: 'family', msg: res.message, level: 'ok' };
+        render();
+      } else {
+        btn.disabled = false;
+        var cur = getAppEl();
+        if (cur) { showStatus(cur, 'family', (res && res.message) || 'Не удалось отклонить заявку.', 'error'); }
       }
     });
   }
