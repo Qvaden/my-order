@@ -323,9 +323,17 @@ async function measureRender(hash) {
     window.App.navigate(h);
     // Ждём реальный контент, а не только вызов navigate
     let painted = false;
+    // 7733744: документы по умолчанию открываются с фильтром «Истекают скоро»;
+    // для замера рендера всех 30 записей переключаем фильтр на «Все».
+    const needAll = h === 'documents';
     for (let i = 0; i < 80; i++) {
       await new Promise((r) => setTimeout(r, 20));
-      if (document.querySelector(sel)) { painted = true; break; }
+      if (needAll) {
+        const allBtn = document.querySelector('[data-doc-filter="all"]');
+        if (allBtn) { allBtn.click(); }
+      }
+      const count = document.querySelectorAll(sel).length;
+      if (document.querySelector(sel) && (!needAll || count >= 30)) { painted = true; break; }
     }
     const ms = Math.round(performance.now() - t0);
     // Считаем по селектору записей раздела: в разметке платежей/счётчиков есть

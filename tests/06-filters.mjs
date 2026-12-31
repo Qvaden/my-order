@@ -101,25 +101,22 @@ await page.waitForTimeout(600);
 
 // ---------- 5.2 Документы: «Истекают скоро» по reminderDays ----------
 await gotoSection(page, 'documents', '.document-card');
+// По умолчанию открывается «Истекают скоро» (7733748); для проверки «Все»
+// явно переключаем фильтр.
+await chip('data-doc-filter', 'all');
 const docsAll = await domIds('.document-card');
 check('5.2.1 «Все» показывает все 7 документов', docsAll.length === 7, docsAll);
 
 await chip('data-doc-filter', 'expiring');
 const expiring = await domIds('.document-card');
-// Независимый расчёт по правилам фильтров (баги 7732030/7732221):
-// «истекают скоро» = 0 ≤ days ≤ reminderDays; reminderDays=0 — «не напоминать».
+// Независимый расчёт по правилам фильтров (баги 7733759/7733748):
+// «истекают скоро» = статус по фиксированному порогу 0 ≤ days ≤ 30,
+// независимо от «Не напоминать».
 const daysUntil = (d) => Math.round((new Date(d + 'T00:00:00') - new Date(iso(0) + 'T00:00:00')) / 86400000);
-const expThreshold = (d) => {
-  const raw = d.reminderDays;
-  if (raw === 0 || raw === '0') return null;
-  const v = Number(raw);
-  return v > 0 ? v : 30;
-};
 const isExpiring = (d) => {
   if (!d.expiryDate) return false;
   const n = daysUntil(d.expiryDate);
-  const t = expThreshold(d);
-  return n >= 0 && t !== null && n <= t;
+  return n >= 0 && n <= 30;
 };
 const expExpect = all.documents.filter(isExpiring).map((d) => d.id).sort();
 check('5.2.2 «Истекают скоро» = документы с 0 ≤ days ≤ reminderDays',

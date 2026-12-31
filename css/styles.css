@@ -371,7 +371,9 @@ a {
 }
 
 .btn--primary:hover {
-  background: var(--color-primary-hover);
+  /* 7734319: только background-color — shorthand сбрасывал градиент
+     .btn--primary и кнопка на миг становилась прозрачной */
+  background-color: var(--color-primary-hover);
   box-shadow: var(--shadow-md);
 }
 
@@ -2288,6 +2290,7 @@ button.btn--icon:active {
 }
 
 .stats-card {
+  min-width: 0; /* 7733750: карточка не выталкивает сумму за правый край */
   background: var(--color-surface);
   border-radius: var(--radius-xl);
   padding: var(--space-4);
@@ -2320,6 +2323,9 @@ button.btn--icon:active {
   font-weight: var(--fw-bold);
   font-variant-numeric: tabular-nums;
   line-height: var(--lh-tight);
+  /* 7733750: длинная сумма переносится, а не обрезается */
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .stats-card__hint {
@@ -2546,7 +2552,8 @@ button.btn--icon:active {
    ================================================================ */
 
 .home-hero {
-  padding: var(--space-8) 0 var(--space-4);
+  /* 7733392: тот же верхний отступ, что у шапок остальных разделов */
+  padding: 0 0 var(--space-4);
 }
 
 .home-hero__greeting {
@@ -2878,7 +2885,7 @@ button.btn--icon:active {
 
 .home-gear-btn {
   position: absolute;
-  top: var(--space-8);
+  top: 0;
   right: 0;
   width: 44px;
   height: 44px;
@@ -2910,7 +2917,7 @@ button.btn--icon:active {
 /* ---- Кнопка переключения темы оформления ☀️/🌙 ---- */
 .home-theme-btn {
   position: absolute;
-  top: var(--space-8);
+  top: 0;
   right: 50px;
   width: 44px;
   height: 44px;
@@ -2942,7 +2949,7 @@ button.btn--icon:active {
 /* ---- Этап 10: кнопка «Поделиться» (рядом с темой) ---- */
 .home-share-btn {
   position: absolute;
-  top: var(--space-8);
+  top: 0;
   right: 100px;
   width: 44px;
   height: 44px;
@@ -3463,7 +3470,7 @@ button.btn--icon:active {
 
 .heatmap-row {
   display: grid;
-  grid-template-columns: 34px repeat(var(--cols), minmax(0, 1fr));
+  grid-template-columns: 34px repeat(var(--cols), minmax(42px, 1fr));
   gap: 3px;
   align-items: center;
 }
@@ -3480,6 +3487,10 @@ button.btn--icon:active {
 
 .heatmap-col-label {
   text-align: center;
+  /* 7733799: подписи недель не перекрываются и читаются целиком */
+  white-space: nowrap;
+  font-size: 10px;
+  letter-spacing: -0.02em;
 }
 
 /* Угол сетки обязан занимать свою ячейку: display:none сдвинул бы
@@ -4098,6 +4109,19 @@ body.pin-locked {
   display: grid;
   gap: var(--space-2);
   margin: var(--space-3) 0;
+}
+
+/* 7734056: все выпадающие списки в блоке уведомлений и календаря — одной ширины */
+.backup-notif__grid .backup-report__row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) minmax(120px, 1fr);
+  align-items: center;
+  margin-bottom: 0;
+}
+.backup-notif__grid .backup-report__row select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
 }
 
 .backup-notif__perm {
@@ -6399,12 +6423,15 @@ button.btn--icon:active {
   left: auto;
   right: 0; /* баг 7731935: отступ от правого края и скроллбара модалки */
   z-index: 120;
-  width: 240px;
-  max-width: calc(100vw - 64px);
-  max-height: 160px;
+  box-sizing: border-box;
+  /* 7733574: 6 колонок целиком помещаются в панель без обрезки последней */
+  width: 260px;
+  max-width: calc(100vw - 32px);
+  max-height: 230px;
   overflow-y: auto;
+  overflow-x: hidden;
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 4px;
   padding: 8px;
   background: var(--color-surface);
@@ -7417,9 +7444,21 @@ body.printing-mode .nav-bottom {
   transition: all 0.2s ease;
 }
 
+/* 7733390: текст заблокированных наград остаётся читаемым — приглушаем
+   только иконку, а не всю карточку. */
 .achievement-card.is-locked {
-  opacity: 0.55;
-  filter: grayscale(0.8);
+  opacity: 1;
+  border-style: dashed;
+}
+.achievement-card.is-locked .achievement-card__icon {
+  opacity: 0.5;
+  filter: grayscale(1);
+}
+.achievement-card.is-locked .achievement-card__title {
+  color: var(--color-text-primary);
+}
+.achievement-card.is-locked .achievement-card__desc {
+  color: var(--color-text-secondary);
 }
 
 .achievement-card__icon {
@@ -7776,6 +7815,46 @@ body.modal-open {
   width: auto;
 }
 
+/* 7734087: поля реквизитов QR-кода крупные и в стиле темы приложения */
+.gost-qr-modal .input {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  font-size: var(--fs-base, 15px);
+  line-height: 1.35;
+  color: var(--color-text-primary);
+  background: var(--color-surface, #FFFFFF);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-sizing: border-box;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.gost-qr-modal .input::placeholder {
+  color: var(--color-text-secondary);
+  opacity: 0.85;
+}
+.gost-qr-modal .input:focus {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
+}
+/* 7733993: явная подсветка поля с ошибкой */
+.gost-qr-modal .input.input--error,
+.gost-qr-modal .input[aria-invalid="true"] {
+  border-color: var(--color-error, #DC2626);
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.14);
+}
+.gost-qr-modal .gost-qr-fields .input {
+  flex: 1 1 140px;
+  width: auto;
+}
+.gost-qr-modal .form-error {
+  min-height: 18px;
+  font-size: var(--fs-sm, 13px);
+  color: var(--color-error, #DC2626);
+  text-align: left;
+}
+
 /* 7731892 / 7731836: кнопки размера текста не выходят за блок */
 .font-size-segments {
   flex-wrap: wrap;
@@ -8005,6 +8084,16 @@ body.modal-open {
   max-width: 100%;
   table-layout: fixed;
   border-collapse: collapse;
+  box-sizing: border-box;
+  border: 1px solid #000000;
+}
+/* 7733811: правая граница таблицы видна и в предпросмотре, и при печати/OneNote */
+.print-host__paper table th:last-child,
+.print-host__paper table td:last-child {
+  border-right: 1px solid #000000 !important;
+}
+.print-host__paper table tr > *:first-child {
+  border-left: 1px solid #000000;
 }
 .print-host__paper th,
 .print-host__paper td {
@@ -8020,6 +8109,10 @@ body.modal-open {
 .nav-bottom {
   box-sizing: border-box;
   overflow: hidden;
+  /* 7733389: пункты нижнего меню не слипаются друг с другом */
+  gap: 4px;
+  padding-left: 8px;
+  padding-right: 8px;
 }
 .nav-bottom__item {
   flex: 1 1 0;
@@ -8079,7 +8172,8 @@ html {
   padding-bottom: 4px;
 }
 .heatmap-scroll .heatmap {
-  min-width: calc(34px + var(--cols, 6) * 27px);
+  /* 7733799: колонка минимум 42px + 3px gap, иначе «нед.10» наезжает */
+  min-width: calc(34px + var(--cols, 6) * 45px);
 }
 
 /* 7732958: заблокированный тумблер «Быстрые действия (всегда)» выглядит

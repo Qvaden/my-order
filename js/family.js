@@ -735,6 +735,76 @@
     }
   }
 
+  /**
+   * 7734290: внутри VK общий файл держим в облаке ВКонтакте (VK Storage),
+   * а не открываем локальный диск устройства.
+   * @returns {boolean}
+   */
+  function vkCloudAvailable() {
+    return Boolean(window.VK && typeof window.VK.isVK === 'function' && window.VK.isVK() &&
+      typeof window.VK.storageGet === 'function' && typeof window.VK.storageSet === 'function');
+  }
+
+  /** Ключ метаданных общего файла в VK Storage. */
+  function vkFamilyPrefix(key) {
+    return 'myorder_family_vk_' + String(key || 'shared');
+  }
+
+  /**
+   * Пишет JSON общего файла в VK Storage по частям (лимит значения ~4 КБ).
+   * @param {string} key @param {string} json
+   * @returns {Promise<{ok: boolean, message: string}>}
+   */
+  function vkCloudWrite(key, json) {
+    var prefix = vkFamilyPrefix(key);
+    var chunkSize = 1800;
+    var parts = [];
+    for (var i = 0; i < json.length; i += chunkSize) {
+      parts.push(json.slice(i, i + chunkSize));
+    }
+    var meta = JSON.stringify({ n: parts.length, len: json.length, at: new Date().toISOString() });
+    var chain = window.VK.storageSet(prefix + '_meta', meta);
+    parts.forEach(function (part, index) {
+      chain = chain.then(function () {
+        return window.VK.storageSet(prefix + '_' + index, part);
+      });
+    });
+    return chain.then(function (ok) {
+      return ok
+        ? Promise.all(parts.map(function (_, idx) { return window.VK.storageGet(prefix + '_' + idx); }))
+            .then(function (vals) {
+              var joined = vals.map(function (v) { return v == null ? '' : v; }).join('');
+              return joined === json
+                ? { ok: true, message: 'Общий файл обновлён в облаке ВКонтакте' }
+                : { ok: false, message: 'Облако ВКонтакте не подтвердило запись' };
+            })
+        : Promise.resolve({ ok: false, message: 'Не удалось сохранить в облако ВКонтакте' });
+    }).catch(function (err) {
+      return { ok: false, message: 'Облако ВКонтакте недоступно: ' + (err && err.message || err) };
+    });
+  }
+
+  /**
+   * Читает JSON общего файла из VK Storage.
+   * @param {string} key
+   * @returns {Promise<?Object>}
+   */
+  function vkCloudRead(key) {
+    var prefix = vkFamilyPrefix(key);
+    return window.VK.storageGet(prefix + '_meta').then(function (raw) {
+      if (!raw) { return null; }
+      var meta = JSON.parse(raw);
+      if (!meta || !meta.n) { return null; }
+      var keys = [];
+      for (var i = 0; i < meta.n; i++) { keys.push(prefix + '_' + i); }
+      return Promise.all(keys.map(function (k) { return window.VK.storageGet(k); })).then(function (vals) {
+        if (vals.some(function (v) { return v == null; })) { return null; }
+        var text = vals.join('');
+        try { return JSON.parse(text); } catch (err) { return null; }
+      });
+    }).catch(function () { return null; });
+  }
+
   /** @returns {boolean} доступен ли File System Access API с записью */
   function fsaaSupported() {
     if (inCrossOriginFrame()) { return false; }
@@ -923,11 +993,19 @@
   function transportInfo() {
     if (familyFileHandle) { return { channel: 'file', label: 'Общий файл выбран: ' + (familyFileHandle.name || '') }; }
     if (httpChannelAvailable()) { return { channel: 'http', label: 'Локальный режим разработки' }; }
+    if (vkCloudAvailable()) { return { channel: 'vk', label: 'Облако ВКонтакте: синхронизация включена' }; }
     return { channel: 'file', label: 'Нужно один раз выбрать общий файл в облачной папке' };
   }
 
   /** @returns {boolean} выбран ли общий файл */
   function hasFamilyFile() {
+    return Boolean(familyFileHandle);
+  }
+
+  /** @returns {boolean} 7733770: есть ли готовый канал синхронизации (файл или облако) */
+  function hasTransport() {
+    if (httpChannelAvailable()) { return true; }
+    if (vkCloudAvailable()) { return true; }
     return Boolean(familyFileHandle);
   }
 
@@ -957,8 +1035,13 @@
       });
     }
 
+    if (vkCloudAvailable() && (!familyFileHandle || familyFileHandle && familyFileHandle.isVkCloud)) {
+      return vkCloudWrite(payload.family && payload.family.sharedDataKey, json)
+        .then(function (res) { return { ok: res.ok, channel: 'vk', message: res.message }; });
+    }
+
     if (!familyFileHandle) {
-      return Promise.resolve({ ok: false, channel: 'none', message: 'Сначала выберите общий файл семьи.' });
+      return Promise.resolve({ ok: false, channel: 'none', message: 'Сначала выберите общий файл семьи в облаке.' });
     }
 
     return ensurePermission(familyFileHandle, 'readwrite').then(function (granted) {
@@ -990,7 +1073,10 @@
       });
     }
 
-    if (!familyFileHandle) { return Promise.resolve(null); }
+    if (!familyFileHandle) {
+      if (vkCloudAvailable()) { return vkCloudRead(key); }
+      return Promise.resolve(null);
+    }
 
     return ensurePermission(familyFileHandle, 'read').then(function (granted) {
       if (!granted) { throw new Error('нет доступа к файлу'); }
@@ -1423,7 +1509,17 @@
     options = options || {};
 
     if (!activeCache) {
-      return Promise.resolve({ ok: false, pull: null, push: null });
+      return Promise.resolve({ ok: false, pull: null, push: null, message: 'Вы не в семье.' });
+    }
+    // 7733770: без выбранного общего файла/облака синхронизация не должна
+    // рапортовать об успехе.
+    if (!hasTransport()) {
+      return Promise.resolve({
+        ok: false,
+        pull: null,
+        push: null,
+        message: 'Общий файл ещё не выбран. Выберите его в облачной папке перед синхронизацией.'
+      });
     }
 
     return pullNow({ silent: true, force: true }).then(function (pull) {
@@ -1696,6 +1792,53 @@
       })
       .catch(function (err) {
         return { ok: false, message: 'Не удалось удалить участника: ' + (err && err.message || err) };
+      });
+  }
+
+  /**
+   * 7733818: передача прав администратора другому участнику. Без этого
+   * администратор с несколькими участниками не мог выйти из семьи.
+   * @param {string} newAdminId — userId участника
+   * @returns {Promise<{ok: boolean, message: string}>}
+   */
+  function transferAdmin(newAdminId) {
+    if (!activeCache) { return Promise.resolve({ ok: false, message: 'Вы не в семье.' }); }
+    if (!isAdmin()) { return Promise.resolve({ ok: false, message: 'Передать управление может только администратор.' }); }
+    var me = myUserId();
+    var targetId = String(newAdminId || '');
+    if (!targetId || targetId === me) {
+      return Promise.resolve({ ok: false, message: 'Выберите другого участника.' });
+    }
+    var target = (activeCache.members || []).filter(function (m) { return m.userId === targetId; })[0];
+    if (!target) { return Promise.resolve({ ok: false, message: 'Участник не найден.' }); }
+
+    var next = Object.assign({}, activeCache);
+    next.adminUserId = targetId;
+    next.members = (activeCache.members || []).map(function (m) {
+      return Object.assign({}, m, {
+        role: m.userId === targetId ? 'admin' : (m.userId === me ? 'member' : m.role)
+      });
+    });
+    next.updatedAt = new Date().toISOString();
+
+    return saveFamily(next)
+      .then(function () {
+        return buildFamilySnapshot().then(function (snap) {
+          snap.family.adminUserId = targetId;
+          snap.members = next.members;
+          return transportWrite(snap);
+        }).catch(function () { return { ok: false }; });
+      })
+      .then(function (res) {
+        var name = target.name || 'участнику';
+        return {
+          ok: true,
+          message: 'Права администратора переданы ' + name + '.' +
+            (res && res.ok ? ' Общий файл обновлён.' : ' Синхронизируйте файл, чтобы изменения увидели остальные.')
+        };
+      })
+      .catch(function (err) {
+        return { ok: false, message: 'Не удалось передать права: ' + (err && err.message || err) };
       });
   }
 
@@ -2015,6 +2158,7 @@
     isAdmin: isAdmin,
     memberRows: memberRows,
     removeMember: removeMember,
+    transferAdmin: transferAdmin,
     leave: leave,
 
     // Приглашения
@@ -2047,6 +2191,8 @@
     fsaaSupported: fsaaSupported,
     obtainFamilyFile: obtainFamilyFile,
     hasFamilyFile: hasFamilyFile,
+    hasTransport: hasTransport,
+    vkCloudAvailable: vkCloudAvailable,
     forgetFamilyFile: forgetFamilyFile,
     transportInfo: transportInfo,
     transportRead: transportRead,

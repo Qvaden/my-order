@@ -90,6 +90,16 @@
   /** ID редактируемой задачи (null = создание новой) */
   var editingId = null;
 
+  /** Фильтр по категории и поиск (7733731, 7733737) */
+  var activeCategory = '';
+  var searchQuery = '';
+
+  /** Защита от двойного клика по чекбоксу повторяющегося дела (7734046) */
+  var togglingIds = {};
+
+  /** Задача, к которой нужно прокрутить после добавления (7733562) */
+  var scrollToId = null;
+
   function appEl() { return document.getElementById('app'); }
 
   /* ================================================================
@@ -103,6 +113,23 @@
   }
 
   /** Безопасное форматирование текста (жирный, курсив, зачёркнутый, маркер, цвета) */
+  /** Рендер длинного описания с автозакрытием разметки, обрезанной при truncate (7733789). */
+  function renderTruncatedRichText(raw, max) {
+    if (!raw) return '';
+    var text = String(raw);
+    if (text.length <= max) { return renderRichText(text); }
+    var cut = truncate(text, max);
+    if ((cut.match(/\*\*/g) || []).length % 2 === 1) cut += '**';
+    if ((cut.replace(/\*\*/g, '').match(/\*/g) || []).length % 2 === 1) cut += '*';
+    if ((cut.match(/~~/g) || []).length % 2 === 1) cut += '~~';
+    if ((cut.match(/==/g) || []).length % 2 === 1) cut += '==';
+    var openColor = /(\{color:[a-z]+\})(?![\s\S]*\{\/color\})/i.exec(cut);
+    if (openColor && (cut.match(/\{color:/gi) || []).length > (cut.match(/\{\/color\}/gi) || []).length) cut += '{/color}';
+    var openBg = /(\{bg:[a-z]+\})(?![\s\S]*\{\/bg\})/i.exec(cut);
+    if (openBg && (cut.match(/\{bg:/gi) || []).length > (cut.match(/\{\/bg\}/gi) || []).length) cut += '{/bg}';
+    return renderRichText(cut);
+  }
+
   function renderRichText(raw) {
     if (!raw) return '';
     var safe = esc(raw);
@@ -119,10 +146,15 @@
     // 4. Маркер: ==текст==
     safe = safe.replace(/==([\s\S]+?)==/g, '<mark class="task-mark">$1</mark>');
 
-    // 5. Цветной текст: {color:red}текст{/color}
-    safe = safe.replace(/\{color:(red|green|blue|orange|purple)\}([\s\S]+?)\{\/color\}/gi, function (_, c, t) {
-      return '<span class="task-color task-color--' + c.toLowerCase() + '">' + t + '</span>';
-    });
+    // 5. Цветной текст: {color:red}текст{/color} (вложенные теги
+    // сворачиваем в самый внутренний актуальный цвет — 7733762)
+    var prev;
+    do {
+      prev = safe;
+      safe = safe.replace(/\{color:(red|green|blue|orange|purple)\}((?:(?!\{color:)[\s\S])+?)\{\/color\}/gi, function (_, c, t) {
+        return '<span class="task-color task-color--' + c.toLowerCase() + '">' + t + '</span>';
+      });
+    } while (safe !== prev);
 
     // 6. Фон/бейдж: {bg:yellow}текст{/bg}
     safe = safe.replace(/\{bg:(yellow|green|blue|pink|purple)\}([\s\S]+?)\{\/bg\}/gi, function (_, b, t) {
@@ -257,19 +289,31 @@
   }
 
   /** Просроченные невыполненные задачи */
+  function scopedTasksForCounts() {
+    var list = (window.Properties && window.Properties.filter)
+      ? window.Properties.filter(tasks) : tasks.slice();
+    if (window.FamilyUI) {
+      list = list.filter(function (t) { return !window.FamilyUI.isHidden(t); });
+      list = window.FamilyUI.applyScopeFilter(list);
+    }
+    return list;
+  }
+
   function overdueTasks() {
+    var list = scopedTasksForCounts();
     var out = [];
-    for (var i = 0; i < tasks.length; i++) {
-      if (isOverdue(tasks[i])) out.push(tasks[i]);
+    for (var i = 0; i < list.length; i++) {
+      if (isOverdue(list[i])) out.push(list[i]);
     }
     return out;
   }
 
   /** Невыполненные задачи на сегодня */
   function todayTasks() {
+    var list = scopedTasksForCounts();
     var out = [];
-    for (var i = 0; i < tasks.length; i++) {
-      var t = tasks[i];
+    for (var i = 0; i < list.length; i++) {
+      var t = list[i];
       if (!t.completed && isToday(t)) out.push(t);
     }
     return out;
@@ -380,9 +424,6 @@
       '<div class="empty-state__icon" aria-hidden="true">\uD83D\uDDD3\uFE0F</div>' +
       '<h2 class="empty-state__title">Пока нет дел</h2>' +
       '<p class="empty-state__text">Добавьте первую задачу или воспользуйтесь готовыми чек-листами вверху.</p>' +
-      '<div class="flex gap-2 justify-center flex-wrap">' +
-        '<button type="button" class="btn btn--primary" data-task-action="add">+ Добавить дело</button>' +
-      '</div>' +
     '</section>';
   }
 
@@ -490,7 +531,7 @@
 
         '<div class="task-card__info">' +
           '<h3 class="task-card__title">' + renderRichText(task.title) + '</h3>' +
-          (task.description ? '<p class="task-card__desc">' + renderRichText(truncate(task.description, 120)) + '</p>' : '') +
+          (task.description ? '<p class="task-card__desc">' + renderTruncatedRichText(task.description, 120) + '</p>' : '') +
           '<div class="task-card__meta">' +
             '<span class="' + dueCls + '">' + dueInfo + '</span>' +
             (task.category ? taskCategoryBadgeHtml(task.category) : '') +
@@ -528,11 +569,25 @@
     }).join('');
 
     /* Этап 12.7: чипы доступа (пусто вне семьи) */
-    var scopeChips = window.FamilyUI ? window.FamilyUI.scopeChips('data-scope-filter') : '';
+    // 7733551: не дублируем «Все» — у фильтра статусов уже есть свой «Все».
+    var scopeChips = window.FamilyUI ? window.FamilyUI.scopeChips('data-scope-filter', { allLabel: 'Общие и личные' }) : '';
 
     var scopedTasks = (window.Properties && window.Properties.filter)
       ? window.Properties.filter(tasks)
       : tasks;
+
+    // 7733731: категории для фильтра — из самих дел и справочника категорий
+    var catSet = {};
+    tasks.forEach(function (t) { if (t.category) catSet[t.category] = true; });
+    var catList = Object.keys(catSet).sort(function (a, b) { return a.localeCompare(b, 'ru'); });
+    var categorySelect = (catList.length > 0 || activeCategory)
+      ? '<select class="form-select" id="task-category-filter" data-task-category-filter aria-label="Фильтр по категории" style="max-width:180px;padding:8px 10px;font-size:13px;">' +
+          '<option value="">Все категории</option>' +
+          catList.map(function (c) {
+            return '<option value="' + esc(c) + '"' + (c === activeCategory ? ' selected' : '') + '>' + esc(c) + '</option>';
+          }).join('') +
+        '</select>'
+      : '';
 
     var visible = visibleTasks();
 
@@ -549,18 +604,32 @@
       '<h1 class="page-header">Мои дела</h1>' +
       '<div class="flex items-center gap-2">' +
         '<button type="button" class="btn btn--secondary" data-task-action="checklists" aria-label="Готовые чек-листы для дома">📋 Чек-листы</button>' +
-        '<button type="button" class="btn btn--primary btn--icon" data-task-action="add" aria-label="Добавить дело">' +
-          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>' +
-        '</button>' +
+        '<button type="button" class="btn btn--primary" data-task-action="add" aria-label="Добавить дело">Добавить</button>' +
       '</div>' +
     '</div>' +
     (window.SmartRadar ? window.SmartRadar.barHtml() : '') +
     urgentBannersHtml() +
-    (tasks.length > 0 ? '<div class="filter-row mb-3">' + chips + scopeChips + '</div>' : '') +
-    (activeFilter === 'archived' && tasks.some(function (t) { return t.completed; })
+    (tasks.length > 0
+      ? '<div class="flex gap-2 mb-3" style="flex-wrap:wrap;">' +
+          '<input class="form-input" id="task-search" type="search" placeholder="Поиск по делам…" ' +
+            'aria-label="Поиск по делам" value="' + esc(searchQuery) + '" style="flex:1;min-width:160px;padding:8px 12px;font-size:13px;">' +
+          categorySelect +
+        '</div>' +
+        '<div class="filter-row mb-3">' + chips + scopeChips + '</div>'
+      : '') +
+    (activeFilter === 'archived' && scopedTasks.some(function (t) { return t.completed; })
       ? '<button type="button" class="btn btn--ghost" style="margin-bottom:var(--space-3);" data-task-action="clear-archive">&#x267B; Очистить архив</button>'
       : '') +
     body;
+
+    if (scrollToId !== null) {
+      var targetCard = el.querySelector('.task-card[data-id="' + scrollToId + '"]');
+      scrollToId = null;
+      if (targetCard && typeof targetCard.scrollIntoView === 'function') {
+        targetCard.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        targetCard.classList.add('task-card--just-added');
+      }
+    }
 
     if (window.SmartRadar && window.SmartRadar.bindBarEvents) {
       window.SmartRadar.bindBarEvents();
@@ -592,6 +661,21 @@
       case 'archived':
         list = list.filter(function (t) { return !!t.completed; });
         break;
+    }
+
+    // 7733731 / 7733737: фильтр по категории и поиск по названию/описанию
+    if (activeCategory) {
+      list = list.filter(function (t) { return t.category === activeCategory; });
+    }
+    if (searchQuery) {
+      var q = searchQuery.trim().toLowerCase();
+      if (q) {
+        list = list.filter(function (t) {
+          return String(t.title || '').toLowerCase().indexOf(q) !== -1 ||
+            String(t.description || '').toLowerCase().indexOf(q) !== -1 ||
+            String(t.category || '').toLowerCase().indexOf(q) !== -1;
+        });
+      }
     }
 
     /* Сортировка */
@@ -642,6 +726,8 @@
     tasks = [];
     loading = false;
     activeFilter = 'all';
+    activeCategory = '';
+    searchQuery = '';
     editingId = null;
   }
 
@@ -677,6 +763,13 @@
     requestAnimationFrame(function () { overlay.classList.add('is-open'); });
 
     function closeFn() { closeModalOverlay(overlay); }
+    function requestClose() {
+      if (typeof overlay._beforeClose === 'function') {
+        overlay._beforeClose(closeFn);
+      } else {
+        closeFn();
+      }
+    }
 
     // Баг 7732005: закрываем по клику на фон только если жест начался на
     // фоне, а не на карточке (выделение текста с выходом за рамки).
@@ -684,18 +777,18 @@
       overlay._downOnOverlay = e.target === overlay;
     });
     overlay.addEventListener('click', function (e) {
-      if (e.target === overlay && overlay._downOnOverlay) closeFn();
+      if (e.target === overlay && overlay._downOnOverlay) requestClose();
       overlay._downOnOverlay = false;
     });
 
     overlay._onKeydown = function (e) {
       if (e.key !== 'Escape') return;
       var list = document.querySelectorAll('.modal-overlay');
-      if (list.length && list[list.length - 1] === overlay) closeFn();
+      if (list.length && list[list.length - 1] === overlay) requestClose();
     };
     document.addEventListener('keydown', overlay._onKeydown);
 
-    if (onMount) onMount(card, closeFn);
+    if (onMount) onMount(card, requestClose);
   }
 
   function closeModalOverlay(overlay) {
@@ -775,9 +868,6 @@
                 '</div>' +
               '</div>' +
             '</div>' +
-            '<div class="task-fmt-quick-emojis">' +
-              TASK_QUICK_EMOJIS.map(function (em) { return '<button type="button" class="task-quick-emoji" data-insert-emoji="' + em + '" title="Вставить ' + em + '">' + em + '</button>'; }).join('') +
-            '</div>' +
           '</div>' +
           '<textarea class="form-input form-textarea" id="f-desc" name="description" maxlength="500"' + descRows +
             ' autocomplete="off" placeholder="Подробности дела (поддерживается **жирный**, *курсив*, цвета и эмодзи)…">' + esc(isNew ? '' : (task.description || '')) + '</textarea>' +
@@ -852,20 +942,53 @@
 
   /* Привязка обработчиков формы */
   function bindForm(card, close) {
+    var overlayEl = card.closest('.modal-overlay');
     var hideTime = function () { card.querySelector('#group-time').style.display = 'none'; };
     var showTime = function () { card.querySelector('#group-time').style.display = ''; };
+
+    // 7733570: подтверждение выхода из формы с несохранёнными изменениями
+    if (overlayEl) {
+      overlayEl._beforeClose = function (done) {
+        if (!card._taskDirty) { done(); return; }
+        openModal(
+          '<h2 class="modal-content__title">Выйти без сохранения?</h2>' +
+          '<p class="modal-content__text">Изменения в деле не сохранены.</p>' +
+          '<div class="flex gap-3 mt-4">' +
+            '<button type="button" class="btn btn--secondary w-full" data-discard-cancel>Остаться</button>' +
+            '<button type="button" class="btn btn--danger w-full" data-discard-ok>Выйти</button>' +
+          '</div>',
+          function (c2, close2) {
+            c2.querySelector('[data-discard-cancel]').addEventListener('click', close2);
+            c2.querySelector('[data-discard-ok]').addEventListener('click', function () {
+              close2();
+              card._taskDirty = false;
+              done();
+            });
+          }
+        );
+      };
+    }
 
     var dueInput = card.querySelector('[name="dueDate"]');
     if (dueInput && dueInput.value) { showTime(); } else if (dueInput) { hideTime(); }
     if (dueInput) {
       dueInput.addEventListener('change', function () {
-        if (dueInput.value) { showTime(); } else { hideTime(); }
+        card._taskDirty = true;
+        if (dueInput.value) {
+          showTime();
+        } else {
+          hideTime();
+          // 7734078: при очистке даты сбрасываем время, иначе оно мешает сохранить
+          var timeEl = card.querySelector('[name="dueTime"]');
+          if (timeEl) { timeEl.value = ''; }
+        }
       });
     }
 
     ['title','description','dueDate','dueTime'].forEach(function (n) {
       var input = card.querySelector('[name="' + n + '"]');
       input.addEventListener('input', function () {
+        card._taskDirty = true;
         input.classList.remove('is-invalid');
         var box = card.querySelector('#e-' + n);
         if (box) box.textContent = '';
@@ -876,7 +999,7 @@
 
     card.querySelector('#task-form').addEventListener('submit', function (e) {
       e.preventDefault();
-      save(card, close);
+      save(card, function () { close(); });
     });
 
     // Отслеживание активного поля для форматирования
@@ -1088,6 +1211,9 @@
   function save(card, close) {
     var data = readForm(card);
     if (!data) return;
+    card._taskDirty = false;
+
+    var isNewTask = !editingId;
 
     if (editingId) {
       /* При редактировании сохраняем completed/completedAt из кэша */
@@ -1116,7 +1242,8 @@
       ? DB.update(STORE, editingId, data)
       : DB.add(STORE, data);
 
-    op.then(function () {
+    op.then(function (newId) {
+      if (isNewTask && newId) { scrollToId = Number(newId); }
       if (window.Personalization) { window.Personalization.triggerFeedback('payment_saved'); }
       close();
       return loadData();
@@ -1133,8 +1260,11 @@
      ================================================================ */
 
   function toggleComplete(id) {
+    // 7734046: второй клик во время обработки игнорируем
+    if (togglingIds[String(id)]) return;
     var task = findTask(id);
     if (!task) return;
+    togglingIds[String(id)] = true;
 
     var newCompleted = !task.completed;
     var updates = { completed: newCompleted };
@@ -1154,8 +1284,10 @@
         return loadData();
       }
     }).then(function () {
+      delete togglingIds[String(id)];
       paint();
     }).catch(function (err) {
+      delete togglingIds[String(id)];
       console.error('[Tasks] Ошибка отметки выполнения:', err);
     });
   }
@@ -1202,9 +1334,13 @@
      ================================================================ */
 
   function clearArchive() {
+    // 7734004: чистим архив только текущего выбранного объекта недвижимости.
+    var scoped = (window.Properties && window.Properties.filter)
+      ? window.Properties.filter(tasks)
+      : tasks;
     var count = 0;
-    for (var i = 0; i < tasks.length; i++) {
-      if (tasks[i].completed) count++;
+    for (var i = 0; i < scoped.length; i++) {
+      if (scoped[i].completed) count++;
     }
     // 7733376: в пустом архиве нечего подтверждать и удалять.
     if (count === 0) {
@@ -1230,8 +1366,8 @@
         btn.disabled = true;
 
         var ids = [];
-        for (var i = 0; i < tasks.length; i++) {
-          if (tasks[i].completed) ids.push(tasks[i].id);
+        for (var i = 0; i < scoped.length; i++) {
+          if (scoped[i].completed) ids.push(scoped[i].id);
         }
 
         var ops = ids.map(function (id) { return DB.delete(STORE, id); });
@@ -1254,6 +1390,7 @@
      ================================================================ */
 
   function onAppClick(e) {
+    if (window.App && window.App.getCurrentRoute && window.App.getCurrentRoute() !== 'tasks') { return; }
     // Фильтр-чипы
     var chip = e.target.closest('[data-task-filter]');
     if (chip) {
@@ -1325,6 +1462,23 @@
 
     el.addEventListener('click', onAppClick);
     el.addEventListener('keydown', onAppKeydown);
+    el.addEventListener('input', function (e) {
+      if (e.target && e.target.id === 'task-search') {
+        searchQuery = e.target.value || '';
+        paint();
+        var input = el.querySelector('#task-search');
+        if (input) {
+          input.focus();
+          try { input.setSelectionRange(input.value.length, input.value.length); } catch (err) {}
+        }
+      }
+    });
+    el.addEventListener('change', function (e) {
+      if (e.target && e.target.id === 'task-category-filter') {
+        activeCategory = e.target.value || '';
+        paint();
+      }
+    });
 
     listenersBound = true;
     console.info('[Tasks] Делегаты событий привязаны.');

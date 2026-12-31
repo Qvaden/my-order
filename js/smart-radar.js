@@ -180,6 +180,14 @@
     };
   }
 
+  function pluralRu(n, one, few, many) {
+    var mod10 = n % 10;
+    var mod100 = n % 100;
+    if (mod10 === 1 && mod100 !== 11) { return one; }
+    if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) { return few; }
+    return many;
+  }
+
   function capitalize(str) {
     if (!str) return '';
     return str.charAt(0).toUpperCase() + str.slice(1);
@@ -424,7 +432,8 @@
         var isErr = parsed.type === 'error';
         previewWrap.innerHTML = '<div class="quick-add-preview"' + (isErr ? ' style="color:var(--color-error);"' : '') + '>' +
           '<span>' + (isErr ? '⚠️ ' : '✨ ') + escHtml(parsed.previewText) + '</span>' +
-          (isErr ? '' : '<small style="color:var(--text-secondary);">' + (isPro() ? 'PRO' : 'Тест') + '</small>') +
+          (isErr ? '' : '<small style="color:var(--text-secondary);" title="Умная строка распознаёт платежи, показания счётчиков и дела из одной фразы. Все возможности приложения открыты бесплатно.">' +
+            'Умный ввод: платёж, показание или дело' + '</small>') +
           '</div>';
       }
     }, true);
@@ -485,14 +494,22 @@
           }
         } catch (err) {}
 
-        if (window.Tasks && window.Tasks.invalidate && window.Tasks.render) {
+        // 7733743: обновляем только текущий раздел — иначе добавление
+        // платежа из умной строки на «Главной» открывало «Мои дела».
+        var route = (window.App && window.App.getCurrentRoute) ? window.App.getCurrentRoute() : '';
+        if (route === 'tasks' && window.Tasks && window.Tasks.invalidate && window.Tasks.render) {
           window.Tasks.invalidate();
           window.Tasks.render();
+        } else if (window.Tasks && window.Tasks.invalidate) {
+          window.Tasks.invalidate();
         }
-        if (window.Payments && window.Payments.invalidate) {
+        if (route === 'payments' && window.Payments && window.Payments.render) {
+          if (window.Payments.invalidate) { window.Payments.invalidate(); }
+          window.Payments.render();
+        } else if (window.Payments && window.Payments.invalidate) {
           window.Payments.invalidate();
         }
-        if (window.App && window.App.getCurrentRoute && window.App.getCurrentRoute() === 'home') {
+        if (route === 'home' && window.App && window.App.renderSection) {
           window.App.renderSection('home');
         }
         if (window.VK && window.VK.notify) {
@@ -563,12 +580,29 @@
       var weekEnd = new Date(today.getFullYear(), today.getMonth(), today.getDate() + daysToSunday);
       var weekEndIso = localIsoDate(weekEnd);
 
+      var overdueSum = 0;
+      var overdueCount = 0;
       for (var i = 0; i < payments.length; i++) {
         var p = payments[i];
+        if (p.status === 'pending' && p.date && p.date < todayIso) {
+          overdueSum += (p.amount || 0);
+          overdueCount++;
+        }
         if (p.status === 'pending' && p.date && p.date >= todayIso && p.date <= weekEndIso) {
           weekSum += (p.amount || 0);
           weekCount++;
         }
+      }
+
+      // 7733766: при просрочке не сообщаем, что «все платежи в графике»
+      if (overdueCount > 0) {
+        var overdueRub = Math.round(overdueSum / 100);
+        insights.push({
+          icon: '⚠️',
+          title: 'Есть просроченные платежи',
+          text: overdueCount + ' ' + pluralRu(overdueCount, 'платёж', 'платежа', 'платежей') +
+            ' с истёкшим сроком оплаты на сумму ' + overdueRub.toLocaleString('ru-RU') + ' ₽.'
+        });
       }
 
       if (weekCount > 0) {
@@ -576,13 +610,20 @@
         insights.push({
           icon: '⏱',
           title: 'Платежи до конца недели',
-          text: 'Запланировано ' + weekCount + ' счёта на общую сумму ' + rub.toLocaleString('ru-RU') + ' ₽.'
+          text: 'Запланировано ' + weekCount + ' ' + pluralRu(weekCount, 'счёт', 'счёта', 'счетов') +
+            ' на общую сумму ' + rub.toLocaleString('ru-RU') + ' ₽.'
         });
-      } else {
+      } else if (overdueCount === 0) {
         insights.push({
           icon: '✨',
           title: 'Ближайшие дни свободны',
           text: 'На этой неделе срочных оплат нет. Все платежи в графике.'
+        });
+      } else {
+        insights.push({
+          icon: '⏱',
+          title: 'До конца недели',
+          text: 'Новых платежей с оплатой до воскресенья нет, но сначала закройте просроченные.'
         });
       }
 

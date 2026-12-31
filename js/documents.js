@@ -95,7 +95,10 @@
   var listenersBound = false;
 
   /** @type {string} Текущий фильтр: all | active | expiring | expired */
-  var activeFilter = 'all';
+  var activeFilter = 'expiring';
+
+  /** Пользователь сам выбрал фильтр (7733748/7734017) */
+  var filterTouched = false;
 
   /** @type {number|null} ID редактируемого документа (null — создание) */
   var editingId = null;
@@ -354,18 +357,15 @@
 
     if (activeFilter !== 'all') {
       list = list.filter(function (d) {
-        if (activeFilter === 'expired') {
-          return Boolean(d.expiryDate) && getDaysUntil(d.expiryDate) < 0;
-        }
-        if (activeFilter === 'expiring') {
-          return isExpiringSoon(d, DEFAULT_REMINDER);
-        }
-        if (activeFilter === 'active') {
-          if (d.issuedDate && isValidIsoDate(d.issuedDate) && d.issuedDate > todayISO()) { return false; }
-          if (isExpiringSoon(d, DEFAULT_REMINDER)) { return false; }
-          return !(d.expiryDate && getDaysUntil(d.expiryDate) < 0);
-        }
-        return getStatus(d.expiryDate, d.reminderDays, d.issuedDate).status === activeFilter;
+        var st = getStatus(d.expiryDate, d.reminderDays, d.issuedDate).status;
+        // 7733759: фильтр «Истекают скоро» не зависит от «Не напоминать» и
+        // включает документы, срок которых истекает сегодня.
+        // 7733748/7733759: «Истекают скоро» — по статусу (включая «сегодня»
+        // и «Не напоминать»); просроченные показываются отдельным фильтром.
+        if (activeFilter === 'expiring') { return st === 'expiring'; }
+        if (activeFilter === 'expired') { return st === 'expired'; }
+        if (activeFilter === 'active') { return st === 'active'; }
+        return st === activeFilter;
       });
     }
 
@@ -525,7 +525,8 @@
       expiryHtml = '<span class="days-indicator days-indicator--none">\u2014 бессрочно</span>';
     }
 
-    var issuedHtml = doc.issuedDate
+    // 7733391: у документа «Ещё не выдан» дату выдачи в карточке не показываем.
+    var issuedHtml = doc.issuedDate && status.status !== 'pending'
       ? '<span class="document-card__issued">Выдан: ' + formatDate(doc.issuedDate) + '</span>'
       : '';
 
@@ -565,6 +566,16 @@
     if (!el) { return; }
 
     var list = visibleDocuments();
+    // 7734017: если по критичному фильтру ничего нет, а данные (документы
+    // или гарантии) есть — сразу показываем все, а не пустой экран.
+    var warrantiesCount = (window.ValuePack && window.ValuePack.getWarranties)
+      ? (window.ValuePack.getWarranties() || []).length
+      : 0;
+    if (list.length === 0 && (documents.length > 0 || warrantiesCount > 0) &&
+        !filterTouched && activeFilter === 'expiring') {
+      activeFilter = 'all';
+      list = visibleDocuments();
+    }
     var body;
 
     if (documents.length === 0) {
@@ -578,7 +589,7 @@
     }
 
     var warrantiesHtml = (window.ValuePack && window.ValuePack.renderWarrantiesSectionHtml)
-      ? window.ValuePack.renderWarrantiesSectionHtml()
+      ? window.ValuePack.renderWarrantiesSectionHtml(activeFilter)
       : '';
 
     el.innerHTML = '<div class="header-actions">' +
@@ -623,7 +634,8 @@
   function invalidate() {
     documents = [];
     loading = false;
-    activeFilter = 'all';
+    activeFilter = 'expiring';
+    filterTouched = false;
     editingId = null;
   }
 
@@ -1034,6 +1046,10 @@
 
   /** Единый обработчик кликов по #app */
   function onAppClick(e) {
+    // Делегаты живут на #app и не снимаются при смене раздела: чужой клик
+    // (например, чип «Все») не должен перерисовывать документы поверх
+    // другого экрана (7733744).
+    if (window.App && window.App.getCurrentRoute && window.App.getCurrentRoute() !== 'documents') { return; }
     var scopeChip = e.target.closest('[data-scope-filter]');
     if (scopeChip && window.FamilyUI) {
       window.FamilyUI.setScopeFilter(scopeChip.getAttribute('data-scope-filter'));
@@ -1045,6 +1061,7 @@
     var chip = e.target.closest('[data-doc-filter]');
     if (chip) {
       activeFilter = chip.getAttribute('data-doc-filter');
+      filterTouched = true;
       paint();
       return;
     }
@@ -1055,6 +1072,8 @@
       var wId = warrantyBtn.getAttribute('data-id');
       if (wAction === 'add') {
         window.ValuePack.openAddWarrantyModal(function () { paint(); });
+      } else if (wAction === 'edit' && wId) {
+        window.ValuePack.openAddWarrantyModal(function () { paint(); }, wId);
       } else if (wAction === 'delete' && wId) {
         if (typeof window.ValuePack.confirmRemoveWarranty === 'function') {
           window.ValuePack.confirmRemoveWarranty(wId, function () { paint(); });
@@ -1074,7 +1093,7 @@
         case 'add':        openAddForm(); return;
         case 'edit':       openEditForm(id); return;
         case 'delete':     removeDoc(id); return;
-        case 'filter-all': activeFilter = 'all'; paint(); return;
+        case 'filter-all': activeFilter = 'all'; filterTouched = true; paint(); return;
         case 'retry':
           loading = false;
           invalidate();

@@ -33,6 +33,9 @@
     { type: 'cold',        label: 'Холодная вода', bg: '#DBEAFE', fg: '#1D4ED8', unit: 'м³' },
     { type: 'hot',         label: 'Горячая вода',  bg: '#FEE2E2', fg: '#B91C1C', unit: 'м³' },
     { type: 'electricity', label: 'Электричество', bg: '#FEF9C3', fg: '#A16207', unit: 'кВт·ч' },
+    // 7733796: двухтарифный учёт — отдельные счётчики и тарифы день/ночь.
+    { type: 'electricity_day',   label: 'Электричество — день (Т1)', bg: '#FEF9C3', fg: '#A16207', unit: 'кВт·ч' },
+    { type: 'electricity_night', label: 'Электричество — ночь (Т2)', bg: '#E0E7FF', fg: '#4338CA', unit: 'кВт·ч' },
     { type: 'gas',         label: 'Газ',           bg: '#FFEDD5', fg: '#C2410C', unit: 'м³' },
     // 7733373: у каждой услуги из «Другое» — свой тип и свой тариф.
     { type: 'heating',     label: 'Теплоснабжение', bg: '#FFE4E6', fg: '#BE123C', unit: 'Гкал' },
@@ -40,6 +43,19 @@
     { type: 'garbage',     label: 'Вывоз мусора',  bg: '#F3F4F6', fg: '#4B5563', unit: 'чел.' },
     { type: 'other',       label: 'Другое',        bg: '#E2E8F0', fg: '#475569', unit: '' }
   ];
+
+  /**
+   * Счётчик с фиксированной единицей «чел.» (вывоз мусора): значение —
+   * количество проживающих, оно не растёт каждый месяц, а плата считается
+   * как значение × тариф (7734375).
+   * @param {Object} meter
+   * @returns {boolean}
+   */
+  function isFlatRateMeter(meter) {
+    if (!meter) { return false; }
+    if (meter.type === 'garbage') { return true; }
+    return String(meter.unit || '').trim() === 'чел.';
+  }
 
   /** @const {number} Расход больше среднего × N считается аномальным */
   var ANOMALY_FACTOR = 3;
@@ -169,7 +185,7 @@
       .replace(/\s+/g, '')
       .replace(/\u00B3/g, '3')
       .replace(/[.\u00B7\u2022*^]/g, '');
-    if (type === 'electricity') {
+    if (type === 'electricity' || type === 'electricity_day' || type === 'electricity_night') {
       return normalized === 'квтч' || normalized === 'kwh' || normalized === 'kwth';
     }
     if (type === 'cold' || type === 'hot' || type === 'gas') {
@@ -314,7 +330,13 @@
    * @param {number|null} initialValue
    * @returns {number|null}
    */
-  function avgConsumption(readingsDesc, initialValue) {
+  function avgConsumption(readingsDesc, initialValue, meter) {
+    // 7734375: для услуги в «чел.» расход не растёт разностью показаний —
+    // ежемесячное значение равно количеству проживающих.
+    if (isFlatRateMeter(meter)) {
+      if (readingsDesc.length > 0) { return Number(readingsDesc[0].value); }
+      return typeof initialValue === 'number' ? initialValue : null;
+    }
     if (readingsDesc.length === 0) { return null; }
 
     // Цепочка значений: новые → старые, в конце начальное (если есть)
@@ -339,6 +361,16 @@
    * (id больше), поэтому все равные даты попадают в «предыдущее».
    * @returns {{prev: Object|null, next: Object|null, prevValue: number|null}}
    */
+  /** Локальная ISO-дата создания счётчика (YYYY-MM-DD) или null */
+  function meterCreatedIso(meter) {
+    if (!meter || !meter.createdAt) { return null; }
+    var d = new Date(meter.createdAt);
+    if (isNaN(d.getTime())) { return null; }
+    return d.getFullYear() + '-' +
+      String(d.getMonth() + 1).padStart(2, '0') + '-' +
+      String(d.getDate()).padStart(2, '0');
+  }
+
   function readingNeighbors(meter, readings, dateIso) {
     var list = (readings || []).slice().sort(function (a, b) {
       var cmp = String(a.date || '').localeCompare(String(b.date || ''));
@@ -353,9 +385,15 @@
         next = list[i];
       }
     }
+    // 7733783: начальное показание относится к дате создания счётчика.
+    // Для более ранней даты оно не ограничивает значение снизу — иначе
+    // нельзя внести показание, предшествующее начальному.
+    var createdIso = meterCreatedIso(meter);
+    var initialApplies = typeof meter.initialValue === 'number' &&
+      (!createdIso || String(dateIso || '') >= createdIso);
     var prevValue = prev
       ? Number(prev.value)
-      : (typeof meter.initialValue === 'number' ? meter.initialValue : null);
+      : (initialApplies ? meter.initialValue : null);
     return { prev: prev, next: next, prevValue: prevValue };
   }
 
@@ -366,23 +404,31 @@
    * @returns {?string} текст ошибки или null
    */
   function chronologyError(meter, readings, value, dateIso) {
+    // 7734375: количество проживающих может как уменьшаться, так и расти —
+    // монотонность показаний для услуги в «чел.» не требуется.
+    if (isFlatRateMeter(meter)) { return null; }
     var nb = readingNeighbors(meter, readings, dateIso);
+    var unit = unitFor(meter);
     if (nb.prevValue !== null && !isNaN(nb.prevValue) && value < nb.prevValue) {
-      return 'Показание меньше предыдущего (' + nb.prevValue +
-        (nb.prev ? ' от ' + formatDate(nb.prev.date) : ' (начальное)') +
-        '). Проверьте дату и значение.';
+      // 7733815: читаемое сообщение, число с запятой и единицей измерения,
+      // без вложенных скобок.
+      if (!nb.prev) {
+        return 'Показание меньше начального (' + formatReading(nb.prevValue, unit) + '). Проверьте дату и значение.';
+      }
+      return 'Показание меньше предыдущего (' + formatReading(nb.prevValue, unit) + ' от ' + formatDate(nb.prev.date) + '). Проверьте дату и значение.';
     }
     if (nb.next && !isNaN(Number(nb.next.value)) && value > Number(nb.next.value)) {
       return 'Показание за ' + formatDate(dateIso) + ' не может быть больше последующего (' +
-        nb.next.value + ' от ' + formatDate(nb.next.date) + '). Проверьте дату и значение.';
+        formatReading(Number(nb.next.value), unit) + ' от ' + formatDate(nb.next.date) + '). Проверьте дату и значение.';
     }
     return null;
   }
 
   /** Аномален ли расход (> среднего × ANOMALY_FACTOR) */
-  function isAnomalous(consumption, readingsDesc, initialValue) {
+  function isAnomalous(consumption, readingsDesc, initialValue, meter) {
+    if (isFlatRateMeter(meter)) { return false; }
     if (!(consumption > 0)) { return false; }
-    var avg = avgConsumption(readingsDesc, initialValue);
+    var avg = avgConsumption(readingsDesc, initialValue, meter);
     if (!avg || avg <= 0) { return false; }
     return consumption > avg * ANOMALY_FACTOR;
   }
@@ -465,17 +511,31 @@
     // Расход с прошлого раза: только если есть хотя бы одно показание
     var consumptionHtml = '';
     var deltaForTariff = 0;
-    if (last && readings.length >= 2 || (last && prev.isInitial === false && readings.length >= 2)) {
+    if (isFlatRateMeter(meter)) {
+      // 7734375: для услуги в «чел.» плата ежемесячная — значение × тариф
+      var persons = typeof prev.value === 'number' ? prev.value : 0;
+      if (persons > 0) {
+        var flatCost = (window.ValuePack && window.ValuePack.calcConsumptionRub)
+          ? Number(window.ValuePack.calcConsumptionRub(meter, persons)).toFixed(2).replace('.', ',')
+          : '';
+        consumptionHtml =
+          '<span class="consumption-badge consumption-badge--ok">' +
+            '<span>' + formatReading(persons, unit) + ' в месяц' +
+              (flatCost ? '\u00A0·\u00A0<strong>' + flatCost + '\u00A0\u20BD</strong>' : '') +
+            '</span>' +
+          '</span>';
+      }
+    } else if (last && readings.length >= 2 || (last && prev.isInitial === false && readings.length >= 2)) {
       // расход между последними двумя показаниями
       var cons = readings[0].value - readings[1].value;
       deltaForTariff = cons > 0 ? cons : 0;
-      var anomalous = isAnomalous(cons, readings, meter.initialValue);
+      var anomalous = isAnomalous(cons, readings, meter.initialValue, meter);
       var costBadge = (window.ValuePack && deltaForTariff > 0)
-        ? ' · <strong>' + Number(window.ValuePack.calcConsumptionRub(meter, deltaForTariff)).toFixed(2).replace('.', ',') + '\u00A0\u20BD</strong>'
+        ? '\u00A0·\u00A0<strong>' + Number(window.ValuePack.calcConsumptionRub(meter, deltaForTariff)).toFixed(2).replace('.', ',') + '\u00A0\u20BD</strong>'
         : '';
       consumptionHtml =
         '<span class="consumption-badge ' + (anomalous ? 'consumption-badge--warn' : 'consumption-badge--ok') + '">' +
-          formatConsumption(cons, unit) + ' за период' + costBadge +
+          '<span>' + formatConsumption(cons, unit) + ' за период' + costBadge + '</span>' +
         '</span>';
     } else if (last && typeof meter.initialValue === 'number') {
       // Одно показание: расход от начального
@@ -483,11 +543,11 @@
       if (cons0 >= 0) {
         deltaForTariff = cons0;
         var costBadge0 = (window.ValuePack && deltaForTariff > 0)
-          ? ' · <strong>' + Number(window.ValuePack.calcConsumptionRub(meter, deltaForTariff)).toFixed(2).replace('.', ',') + '\u00A0\u20BD</strong>'
+          ? '\u00A0·\u00A0<strong>' + Number(window.ValuePack.calcConsumptionRub(meter, deltaForTariff)).toFixed(2).replace('.', ',') + '\u00A0\u20BD</strong>'
           : '';
         consumptionHtml =
           '<span class="consumption-badge consumption-badge--ok">' +
-            formatConsumption(cons0, unit) + ' с начала учёта' + costBadge0 +
+            '<span>' + formatConsumption(cons0, unit) + ' с начала учёта' + costBadge0 + '</span>' +
           '</span>';
       }
     }
@@ -520,6 +580,8 @@
       '<div class="meter-card__actions">' +
         '<button type="button" class="btn btn--secondary btn--sm" data-action="add-reading" data-id="' + meter.id + '" ' +
           'aria-label="Добавить показание для «' + esc(meter.name) + '»">+ Показание</button>' +
+        '<button type="button" class="icon-btn" data-action="edit-meter" data-id="' + meter.id + '" ' +
+          'aria-label="Редактировать счётчик «' + esc(meter.name) + '»">✏️</button>' +
         '<button type="button" class="icon-btn" data-action="history" data-id="' + meter.id + '" ' +
           'aria-label="История показаний «' + esc(meter.name) + '»">' + ICON_HISTORY + '</button>' +
         '<button type="button" class="icon-btn" data-action="delete-meter" data-id="' + meter.id + '" ' +
@@ -683,19 +745,23 @@
    * Разметка формы добавления счётчика.
    * @returns {string}
    */
-  function meterFormHtml() {
+  function meterFormHtml(meter) {
+    var editing = Boolean(meter);
+    var curType = meter ? meter.type : METER_TYPES[0].type;
+    var curUnit = meter ? (meter.unit || getTypeUnit(meter.type)) : METER_TYPES[0].unit;
+    var curInitial = meter && typeof meter.initialValue === 'number' ? String(meter.initialValue).replace('.', ',') : '0';
     var typeOptions = METER_TYPES.map(function (t) {
-      return '<option value="' + t.type + '">' + esc(t.label) + '</option>';
+      return '<option value="' + t.type + '"' + (t.type === curType ? ' selected' : '') + '>' + esc(t.label) + '</option>';
     }).join('');
 
     return '' +
-      '<h2 class="modal-content__title">Новый счётчик</h2>' +
+      '<h2 class="modal-content__title">' + (editing ? 'Редактировать счётчик' : 'Новый счётчик') + '</h2>' +
 
       '<form id="meter-form" novalidate>' +
         '<div class="form-group">' +
           '<label class="form-label" for="f-name">Название</label>' +
           '<input class="form-input" id="f-name" name="name" type="text" maxlength="60" ' +
-            'autocomplete="off" placeholder="Холодная вода">' +
+            'autocomplete="off" placeholder="Холодная вода" value="' + esc(meter ? meter.name : '') + '">' +
           '<div class="form-error" id="e-name"></div>' +
         '</div>' +
 
@@ -708,14 +774,18 @@
         '<div class="form-group">' +
           '<label class="form-label" for="f-unit">Единица измерения</label>' +
           '<input class="form-input" id="f-unit" name="unit" type="text" maxlength="10" ' +
-            'autocomplete="off" placeholder="м³" value="' + METER_TYPES[0].unit + '">' +
+            'autocomplete="off" placeholder="м³" value="' + esc(curUnit) + '"' +
+            (curType !== 'other' ? ' readonly aria-readonly="true" style="background:var(--color-surface-secondary, #f3f4f6);"' : '') + '>' +
+          '<div class="form-hint" id="h-unit" style="font-size:12px;color:var(--color-text-secondary);margin-top:4px;">' +
+            (curType !== 'other' ? 'Для выбранного типа единица измерения задаётся автоматически.' : 'Можно указать свою единицу измерения.') +
+          '</div>' +
           '<div class="form-error" id="e-unit"></div>' +
         '</div>' +
 
         '<div class="form-group">' +
           '<label class="form-label" for="f-initial">Начальное показание</label>' +
           '<input class="form-input" id="f-initial" name="initial" type="text" inputmode="decimal" ' +
-            'autocomplete="off" placeholder="0" value="0" maxlength="12">' +
+            'autocomplete="off" placeholder="0" value="' + esc(curInitial) + '" maxlength="12">' +
           '<div class="form-error" id="e-initial"></div>' +
         '</div>' +
 
@@ -730,7 +800,18 @@
 
   /** Открывает форму добавления счётчика */
   function openAddMeterForm() {
-    openModal(meterFormHtml(), bindMeterForm, { closeOnBackdrop: false });
+    openModal(meterFormHtml(null), function (card, close) {
+      bindMeterForm(card, close, null);
+    }, { closeOnBackdrop: false });
+  }
+
+  /** 7733771: редактирование счётчика, в т.ч. начального показания */
+  function openEditMeterForm(meterId) {
+    var meter = findMeter(meterId);
+    if (!meter) { return; }
+    openModal(meterFormHtml(meter), function (card, close) {
+      bindMeterForm(card, close, meter.id);
+    }, { closeOnBackdrop: false });
   }
 
   /**
@@ -738,17 +819,34 @@
    * @param {HTMLElement} card
    * @param {function(): void} close
    */
-  function bindMeterForm(card, close) {
+  function bindMeterForm(card, close, meterId) {
     var typeSelect = card.querySelector('#f-type');
     var unitInput = card.querySelector('#f-unit');
+    var hint = card.querySelector('#h-unit');
 
-    // Единица подставляется по типу, пока пользователь не вписал свою
-    typeSelect.addEventListener('change', function () {
-      if (unitInput.dataset.touched !== '1') {
+    // 7733802: для типов, кроме «Другое», единица задаётся автоматически
+    // и не стирается — пользователю не нужно заново набирать «м³».
+    function syncUnitByType() {
+      if (typeSelect.value === 'other') {
+        unitInput.removeAttribute('readonly');
+        unitInput.style.background = '';
+        if (unitInput.dataset.touched !== '1') { unitInput.value = ''; }
+        if (hint) { hint.textContent = 'Можно указать свою единицу измерения.'; }
+      } else {
+        unitInput.setAttribute('readonly', 'readonly');
+        unitInput.style.background = 'var(--color-surface-secondary, #f3f4f6)';
         unitInput.value = getTypeUnit(typeSelect.value);
+        unitInput.dataset.touched = '0';
+        if (hint) { hint.textContent = 'Для выбранного типа единица измерения задаётся автоматически.'; }
       }
-    });
+      unitInput.classList.remove('is-invalid');
+      card.querySelector('#e-unit').textContent = '';
+    }
+    syncUnitByType();
+
+    typeSelect.addEventListener('change', syncUnitByType);
     unitInput.addEventListener('input', function () {
+      if (unitInput.hasAttribute('readonly')) { return; }
       unitInput.dataset.touched = '1';
       unitInput.classList.remove('is-invalid');
       card.querySelector('#e-unit').textContent = '';
@@ -766,7 +864,7 @@
 
     card.querySelector('#meter-form').addEventListener('submit', function (e) {
       e.preventDefault();
-      saveMeter(card, close);
+      saveMeter(card, close, meterId);
     });
 
     setTimeout(function () {
@@ -843,7 +941,7 @@
    * @param {HTMLElement} card
    * @param {function(): void} close
    */
-  function saveMeter(card, close) {
+  function saveMeter(card, close, meterId) {
     var data = readMeterForm(card);
     if (!data) { return; }
 
@@ -855,7 +953,26 @@
       window.Properties.stamp(data);
     }
 
-    DB.add(STORE_METERS, data).then(function () {
+    var op;
+    if (meterId !== undefined && meterId !== null) {
+      var existing = findMeter(meterId);
+      if (!existing) {
+        card.querySelector('#e-save').textContent = 'Счётчик не найден';
+        return;
+      }
+      // не затираем привязку к объекту/семье и createdAt
+      var patch = {
+        name: data.name,
+        type: data.type,
+        unit: data.unit,
+        initialValue: data.initialValue
+      };
+      op = DB.update(STORE_METERS, meterId, patch);
+    } else {
+      op = DB.add(STORE_METERS, data);
+    }
+
+    op.then(function () {
       close();
       return loadData();
     }).then(function () {
@@ -880,11 +997,19 @@
    * @returns {string}
    */
   function readingFormHtml(meter, prevValue, isInitial, avg, unit) {
+    var flatRate = isFlatRateMeter(meter);
     var prevDisplay = prevValue !== null ? formatReading(prevValue, unit) : '—';
     var prevLabel = prevValue !== null
-      ? (isInitial ? 'Начальное: <strong>' + prevDisplay + '</strong>' : 'Последнее: <strong>' + prevDisplay + '</strong>')
+      ? (flatRate
+          ? 'Проживает: <strong>' + prevDisplay + '</strong>'
+          : (isInitial ? 'Начальное: <strong>' + prevDisplay + '</strong>' : 'Последнее: <strong>' + prevDisplay + '</strong>'))
       : 'Показаний ещё нет';
     var avgDisplay = avg !== null ? formatReading(Math.round(avg * 10) / 10, unit) : '—';
+    var avgLabel = flatRate ? 'В месяц' : 'Средний расход';
+    var valueLabel = flatRate ? 'Количество проживающих' : 'Текущее показание';
+    var placeholder = flatRate
+      ? String(prevValue !== null ? prevValue : 4)
+      : (prevValue !== null ? formatReading(prevValue + 5, '') : '105');
 
     return '' +
       '<h2 class="modal-content__title">Новое показание</h2>' +
@@ -892,14 +1017,17 @@
 
       '<div class="reading-context mb-4">' +
         '<span>' + prevLabel + '</span>' +
-        '<span>Средний расход: <strong>' + avgDisplay + '</strong></span>' +
+        '<span>' + avgLabel + ': <strong>' + avgDisplay + '</strong></span>' +
       '</div>' +
+      (flatRate
+        ? '<p class="modal-content__text mb-4">Плата за эту услугу считается по количеству проживающих — повторно вводить то же значение каждый месяц не нужно.</p>'
+        : '') +
 
       '<form id="reading-form" novalidate>' +
         '<div class="form-group">' +
-          '<label class="form-label" for="f-value">Текущее показание' + (unit ? ' (' + esc(unit) + ')' : '') + '</label>' +
+          '<label class="form-label" for="f-value">' + valueLabel + (unit ? ' (' + esc(unit) + ')' : '') + '</label>' +
           '<input class="form-input" id="f-value" name="value" type="text" inputmode="decimal" ' +
-            'autocomplete="off" maxlength="12" placeholder="Например: ' + (prevValue !== null ? formatReading(prevValue + 5, '') : '105') + '" ' +
+            'autocomplete="off" maxlength="12" placeholder="Например: ' + placeholder + '" ' +
             'aria-describedby="e-value">' +
           '<div class="form-error" id="e-value"></div>' +
         '</div>' +
@@ -933,7 +1061,7 @@
 
     var readings = readingsOf(meterId);
     var prev = previousValue(meter, readings);
-    var avg = avgConsumption(readings, meter.initialValue);
+    var avg = avgConsumption(readings, meter.initialValue, meter);
     var unit = unitFor(meter);
 
     openModal(readingFormHtml(meter, prev.value, prev.isInitial, avg, unit), function (card, close) {
@@ -947,6 +1075,15 @@
 
         var value = parseDecimal(valueInput.value);
         if (value === null) { return; }
+        if (isFlatRateMeter(meter)) {
+          var flatCostPreview = (window.ValuePack && window.ValuePack.calcConsumptionRub)
+            ? Number(window.ValuePack.calcConsumptionRub(meter, value)).toFixed(2).replace('.', ',')
+            : '';
+          previewBox.textContent = 'Количество проживающих: ' + formatReading(value, unit) +
+            (flatCostPreview ? '. Плата в месяц: ' + flatCostPreview + '\u00A0\u20BD' : '');
+          previewBox.classList.add('success-text');
+          return;
+        }
         var dateValue = dateInput.value || todayISO();
         var orderErr = chronologyError(meter, readings, value, dateValue);
         if (orderErr) {
@@ -959,7 +1096,7 @@
         if (nb.prevValue === null) { return; }
         var cons = Math.round((value - nb.prevValue) * 10) / 10;
 
-        if (isAnomalous(cons, readings, meter.initialValue)) {
+        if (isAnomalous(cons, readings, meter.initialValue, meter)) {
           previewBox.textContent = 'Расход ' + formatConsumption(cons, unit) +
             ' — аномально много (средний ' + formatReading(Math.round((avg || 0) * 10) / 10, unit) +
             '). Проверьте, верно ли переписано.';
@@ -1054,11 +1191,14 @@
 
     if (!ok) { return; }
 
-    // Расход: от хронологически предыдущего показания (или начального)
+    // Расход: от хронологически предыдущего показания (или начального).
+    // Для услуги в «чел.» месячный расход — само количество проживающих.
     var nbFinal = readingNeighbors(meter, readings, date);
-    var consumption = nbFinal.prevValue !== null
-      ? Math.round((value - nbFinal.prevValue) * 10) / 10
-      : 0;
+    var consumption = isFlatRateMeter(meter)
+      ? value
+      : (nbFinal.prevValue !== null
+        ? Math.round((value - nbFinal.prevValue) * 10) / 10
+        : 0);
 
     var readingData = {
       meterId: meterId,
@@ -1096,15 +1236,18 @@
 
     var rows = readingsDesc.map(function (r, idx) {
       // Расход: значение минус следующее по старости показание,
-      // для самого старого — минус начальное показание счётчика
+      // для самого старого — минус начальное показание счётчика.
+      // 7734375: для услуги в «чел.» расход — количество проживающих.
       var older = idx + 1 < readingsDesc.length ? readingsDesc[idx + 1].value : meter.initialValue;
       var hasBase = typeof older === 'number';
-      var cons = hasBase ? Math.round((r.value - older) * 10) / 10 : null;
+      var cons = isFlatRateMeter(meter)
+        ? r.value
+        : (hasBase ? Math.round((r.value - older) * 10) / 10 : null);
 
       var consHtml;
       if (cons === null) {
         consHtml = '—';
-      } else if (isAnomalous(cons, readingsDesc.slice(idx), meter.initialValue)) {
+      } else if (isAnomalous(cons, readingsDesc.slice(idx), meter.initialValue, meter)) {
         consHtml = '<span class="consumption-badge consumption-badge--warn">' + formatConsumption(cons, unit) + '</span>';
       } else {
         consHtml = '<span class="consumption-badge consumption-badge--ok">' + formatConsumption(cons, unit) + '</span>';
@@ -1316,6 +1459,7 @@
 
   /** Единый обработчик кликов по #app */
   function onAppClick(e) {
+    if (window.App && window.App.getCurrentRoute && window.App.getCurrentRoute() !== 'meters') { return; }
     var actionEl = e.target.closest('[data-action]');
 
     if (actionEl) {
@@ -1328,6 +1472,9 @@
           return;
         case 'add-reading':
           openAddReadingForm(id);
+          return;
+        case 'edit-meter':
+          openEditMeterForm(id);
           return;
         case 'history':
           showHistory(id);
@@ -1469,6 +1616,7 @@
     formatConsumption: formatConsumption,
     getTypeColor: getTypeColor,
     getTypeUnit: getTypeUnit,
+    isFlatRateMeter: isFlatRateMeter,
     METER_TYPES: METER_TYPES
   };
 

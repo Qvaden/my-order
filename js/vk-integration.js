@@ -526,8 +526,18 @@
    * @returns {Promise<boolean>}
    */
   function downloadFile(url, filename) {
+    return downloadFileResult(url, filename).then(function (res) { return res.ok; });
+  }
+
+  /**
+   * 7733578/7733738: подробный результат скачивания, чтобы отмена
+   * пользователем не запускала повторное окно и не показывала «Скачано».
+   * @param {string} url @param {string} filename
+   * @returns {Promise<{ok: boolean, cancelled: boolean, unavailable: boolean}>}
+   */
+  function downloadFileResult(url, filename) {
     if (!isVK() || !bridge || typeof bridge.send !== 'function') {
-      return Promise.resolve(false);
+      return Promise.resolve({ ok: false, cancelled: false, unavailable: true });
     }
     return Promise.resolve()
       .then(function () {
@@ -537,9 +547,17 @@
         });
       })
       .then(function (res) {
-        return Boolean(res && (res.result === undefined || res.result));
+        return {
+          ok: Boolean(res && (res.result === undefined || res.result)),
+          cancelled: false,
+          unavailable: false
+        };
       })
-      .catch(function () { return false; });
+      .catch(function (err) {
+        var type = String((err && (err.error_type || err.name || err.message)) || '');
+        var cancelled = /cancel|dismiss/i.test(type);
+        return { ok: false, cancelled: cancelled, unavailable: false };
+      });
   }
 
   /* ================================================================
@@ -670,6 +688,8 @@
     copyText: copyText,
     /** @returns {Promise<boolean>} скачивание файла через VK Bridge */
     downloadFile: downloadFile,
+    /** @returns {Promise<{ok: boolean, cancelled: boolean, unavailable: boolean}>} */
+    downloadFileResult: downloadFileResult,
     /**
      * Тактильный отклик через VK Bridge или Web Vibration API.
      * @param {'impact'|'notification'|'selection'} [type='impact']

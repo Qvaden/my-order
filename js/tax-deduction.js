@@ -52,28 +52,55 @@
    * где doc.save() и window.print() могут быть недоступны (баг 7731852).
    */
   function downloadPdf(doc, fileName) {
-    try {
-      var blob = doc.output('blob');
-      var url = URL.createObjectURL(blob);
-      var a = document.createElement('a');
-      a.href = url;
-      a.download = fileName;
-      a.style.display = 'none';
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(function () {
-        if (a.parentNode) { a.parentNode.removeChild(a); }
-        URL.revokeObjectURL(url);
-      }, 2000);
-      return true;
-    } catch (e) {
+    // 7733573: внутри VK — через нативный мост скачивания,
+    // обычная blob-ссылка в мобильном клиенте не сохранялась.
+    return new Promise(function (resolve) {
       try {
-        doc.save(fileName);
-        return true;
-      } catch (e2) {
-        return false;
+        var blob = doc.output('blob');
+        var url = URL.createObjectURL(blob);
+
+        function anchorDownload() {
+          var a = document.createElement('a');
+          a.href = url;
+          a.download = fileName;
+          a.style.display = 'none';
+          document.body.appendChild(a);
+          a.click();
+          setTimeout(function () {
+            if (a.parentNode) { a.parentNode.removeChild(a); }
+            URL.revokeObjectURL(url);
+          }, 2000);
+          resolve({ ok: true, cancelled: false });
+        }
+
+        if (window.VK && typeof window.VK.isVK === 'function' && window.VK.isVK() &&
+            typeof window.VK.downloadFileResult === 'function') {
+          window.VK.downloadFileResult(url, fileName).then(function (res) {
+            if (res && res.ok) {
+              setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
+              resolve({ ok: true, cancelled: false });
+              return;
+            }
+            if (res && res.cancelled) {
+              URL.revokeObjectURL(url);
+              resolve({ ok: false, cancelled: true });
+              return;
+            }
+            anchorDownload();
+          });
+          return;
+        }
+
+        anchorDownload();
+      } catch (e) {
+        try {
+          doc.save(fileName);
+          resolve({ ok: true, cancelled: false });
+        } catch (e2) {
+          resolve({ ok: false, cancelled: false });
+        }
       }
-    }
+    });
   }
 
   /**
@@ -113,21 +140,24 @@
       doc.line(M, M + 36, W - M, M + 36);
       var y = M + 50;
 
+      // 7733552: увеличенный запас по ширине и более широкое «Назначение»,
+      // чтобы категория не наезжала на текст платежа.
       var cols = [
-        { t: '№', w: 26, a: 'left' },
-        { t: 'Дата', w: 58, a: 'left' },
-        { t: 'Назначение платежа', w: 200, a: 'left' },
-        { t: 'Категория', w: 100, a: 'left' },
-        { t: 'Сумма', w: (W - M * 2) - 384, a: 'right' }
+        { t: '№', w: 22, a: 'left' },
+        { t: 'Дата', w: 56, a: 'left' },
+        { t: 'Назначение платежа', w: 196, a: 'left' },
+        { t: 'Категория', w: 104, a: 'left' },
+        { t: 'Сумма', w: (W - M * 2) - 378, a: 'right' }
       ];
 
       function fit(text, maxW, size) {
         var value = String(text);
-        doc.setFontSize(size || 8.5);
-        var safe = value.length * (size || 8.5) * 0.62 + 4;
+        var sz = size || 8.5;
+        doc.setFontSize(sz);
+        var safe = value.length * sz * 0.72 + 4;
         if (safe <= maxW && doc.getTextWidth(value) <= maxW) { return value; }
         var cut = value.length;
-        while (cut > 1 && (cut * (size || 8.5) * 0.62 > maxW || doc.getTextWidth(value.slice(0, cut) + '…') > maxW)) {
+        while (cut > 1 && (cut * sz * 0.72 + 4 > maxW || doc.getTextWidth(value.slice(0, cut) + '…') > maxW)) {
           cut--;
         }
         return value.slice(0, cut) + '…';
@@ -196,10 +226,14 @@
       }
 
       var fileName = 'spravka_ZhKU_' + data.year + '.pdf';
-      if (!downloadPdf(doc, fileName)) {
-        throw new Error('Не удалось сохранить PDF');
-      }
-      return fileName;
+      return downloadPdf(doc, fileName).then(function (res) {
+        if (!res || !res.ok) {
+          var cancelErr = new Error(res && res.cancelled ? 'Скачивание отменено' : 'Не удалось сохранить PDF');
+          if (res && res.cancelled) { cancelErr.cancelled = true; }
+          throw cancelErr;
+        }
+        return fileName;
+      });
     });
   }
 
@@ -357,6 +391,11 @@
               window.VK.notify('Файл сохранён: ' + fileName, 'success');
             }
           }).catch(function (err) {
+            if (err && err.cancelled) {
+              if (statusEl) { statusEl.textContent = 'Скачивание отменено.'; }
+              if (window.VK && window.VK.notify) { window.VK.notify('Скачивание отменено', 'info'); }
+              return;
+            }
             if (statusEl) { statusEl.textContent = 'Не удалось сохранить PDF: ' + (err && err.message || err); }
             if (window.VK && window.VK.notify) { window.VK.notify('Не удалось сохранить PDF', 'error'); }
           }).then(function () { pdfBtn.disabled = false; });

@@ -672,10 +672,9 @@
 
     return Promise.resolve()
       .then(function () {
-        return bridge.send('VKWebAppStorageSet', { key: VK_KEY_PREFIX + 'meta', value: meta });
-      })
-      .then(function () {
-        // Последовательно: параллельные записи одного пользователя VK не гарантирует
+        // Последовательно: параллельные записи одного пользователя VK не гарантирует.
+        // Сначала куски, метаданные — последними (7733387): если запись
+        // оборвётся, метаданные не будут ссылаться на недописанные куски.
         return parts.reduce(function (chain, part, index) {
           return chain.then(function () {
             return bridge.send('VKWebAppStorageSet', {
@@ -684,6 +683,9 @@
             });
           });
         }, Promise.resolve());
+      })
+      .then(function () {
+        return bridge.send('VKWebAppStorageSet', { key: VK_KEY_PREFIX + 'meta', value: meta });
       })
       .then(function () {
         return { saved: true, message: 'Резервная копия обновлена в ВКонтакте.', reason: 'ok' };

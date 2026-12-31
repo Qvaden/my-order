@@ -22,7 +22,26 @@
    * @param {Object} req
    * @returns {string} пустая строка, если всё корректно, иначе текст ошибки
    */
-  function validateRequisites(req) {
+  /**
+   * Убирает из текстового поля служебные разделители QR-строки (баг 7734005):
+   * «|», переводы строк и управляющие символы, чтобы нельзя было подсунуть
+   * лишний реквизит (например, Sum=...).
+   */
+  function sanitizeText(value, maxLen) {
+    var s = String(value == null ? '' : value)
+      .replace(/[\u0000-\u001F\u007F|]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (maxLen && s.length > maxLen) { s = s.slice(0, maxLen); }
+    return s;
+  }
+
+  /**
+   * Подробная проверка реквизитов: возвращает поле с ошибкой и сообщение.
+   * @param {Object} req
+   * @returns {{field: string, message: string}}
+   */
+  function validateRequisitesDetailed(req) {
     req = req || {};
     var name = String(req.name || '').trim();
     var bankName = String(req.bankName || '').trim();
@@ -32,14 +51,34 @@
     var bic = String(req.bic || '').trim();
     var corr = String(req.correspAcc || '').trim();
 
-    if (!name) { return 'Укажите получателя'; }
-    if (!bankName) { return 'Укажите название банка'; }
-    if (!/^(?:\d{10}|\d{12})$/.test(inn)) { return 'ИНН должен состоять из 10 или 12 цифр'; }
-    if (kpp && !/^\d{9}$/.test(kpp)) { return 'КПП должен состоять из 9 цифр'; }
-    if (!/^\d{20}$/.test(acc)) { return 'Расчётный счёт должен состоять из 20 цифр'; }
-    if (!/^\d{9}$/.test(bic)) { return 'БИК должен состоять из 9 цифр'; }
-    if (corr && !/^\d{20}$/.test(corr)) { return 'Корр. счёт должен состоять из 20 цифр'; }
-    return '';
+    if (!name) { return { field: 'name', message: 'Укажите получателя' }; }
+    if (/[|\r\n\u0000-\u001F]/.test(name)) {
+      return { field: 'name', message: 'Получатель содержит недопустимый символ «|» или перевод строки' };
+    }
+    if (!bankName) { return { field: 'bankName', message: 'Укажите название банка' }; }
+    if (/[|\r\n\u0000-\u001F]/.test(bankName)) {
+      return { field: 'bankName', message: 'Название банка содержит недопустимый символ «|» или перевод строки' };
+    }
+    if (!/^(?:\d{10}|\d{12})$/.test(inn)) {
+      return { field: 'payeeInn', message: 'ИНН должен состоять из 10 или 12 цифр' };
+    }
+    if (kpp && !/^\d{9}$/.test(kpp)) {
+      return { field: 'kpp', message: 'КПП должен состоять из 9 цифр' };
+    }
+    if (!/^\d{20}$/.test(acc)) {
+      return { field: 'personalAcc', message: 'Расчётный счёт должен состоять из 20 цифр' };
+    }
+    if (!/^\d{9}$/.test(bic)) {
+      return { field: 'bic', message: 'БИК должен состоять из 9 цифр' };
+    }
+    if (corr && !/^\d{20}$/.test(corr)) {
+      return { field: 'correspAcc', message: 'Корр. счёт должен состоять из 20 цифр' };
+    }
+    return { field: '', message: '' };
+  }
+
+  function validateRequisites(req) {
+    return validateRequisitesDetailed(req).message;
   }
 
   function hasValidRequisites(req) {
@@ -123,14 +162,14 @@
     }
 
     var sumKopecks = Number(payment.amount) || 0;
-    var cleanTitle = String(payment.title || 'Оплата услуг').replace(/[\r\n|]/g, ' ').slice(0, 80);
+    var cleanTitle = sanitizeText(payment.title || 'Оплата услуг', 80) || 'Оплата услуг';
     var pId = payment.id ? String(payment.id).padStart(6, '0') : '000001';
 
     var parts = [
       'ST00012',
-      'Name=' + String(req.name).trim(),
+      'Name=' + sanitizeText(req.name, 160),
       'PersonalAcc=' + String(req.personalAcc).trim(),
-      'BankName=' + String(req.bankName).trim(),
+      'BankName=' + sanitizeText(req.bankName, 160),
       'BIC=' + String(req.bic).trim()
     ];
 
@@ -245,7 +284,10 @@
               '<div class="gost-qr-row"><span>Стандарт:</span><small>ГОСТ Р 56042-2014 (ST00012)</small></div>' +
             '</div>' +
             '<div class="gost-qr-footer">' +
-              '<button type="button" class="btn btn--primary" data-gost-action="mark-paid">Отметить как оплаченный</button>' +
+              // 7733388: для уже оплаченного платежа подтверждение оплаты недоступно
+              (payment.status === 'paid'
+                ? ''
+                : '<button type="button" class="btn btn--primary" data-gost-action="mark-paid">Отметить как оплаченный</button>') +
               '<button type="button" class="btn btn--secondary" data-gost-action="edit-req">Изменить реквизиты</button>' +
               '<button type="button" class="btn btn--secondary" data-gost-action="close">Закрыть</button>' +
             '</div>' +
@@ -254,14 +296,18 @@
     }
 
     // В числовые поля реквизитов пропускаем только цифры (баг 7732013).
+    // 7733993: при правке поля снимаем подсветку ошибки.
     overlay.addEventListener('input', function (e) {
-      var input = e.target.closest ? e.target.closest('[data-digits]') : null;
+      var target = e.target;
+      if (target && target.classList) { target.classList.remove('input--error'); }
+      if (target && target.removeAttribute) { target.removeAttribute('aria-invalid'); }
+      var input = target && target.closest ? target.closest('[data-digits]') : null;
+      var err = overlay.querySelector('[data-gost-error]');
+      if (err) { err.textContent = ''; }
       if (!input) return;
       var max = parseInt(input.getAttribute('data-digits'), 10) || 20;
       var digits = input.value.replace(/\D+/g, '').slice(0, max);
       if (digits !== input.value) { input.value = digits; }
-      var err = overlay.querySelector('[data-gost-error]');
-      if (err) { err.textContent = ''; }
     });
 
     overlay.addEventListener('submit', function (e) {
@@ -277,15 +323,30 @@
         bic: form.elements.bic.value.trim(),
         correspAcc: form.elements.correspAcc.value.trim()
       };
-      var error = validateRequisites(req);
-      if (error) {
+      // 7733993: подсвечиваем конкретное поле с ошибкой и переводим фокус
+      var check = validateRequisitesDetailed(req);
+      var allFields = form.querySelectorAll('.input');
+      for (var fi = 0; fi < allFields.length; fi++) {
+        allFields[fi].classList.remove('input--error');
+        allFields[fi].removeAttribute('aria-invalid');
+      }
+      if (check.message) {
         var errEl = form.querySelector('[data-gost-error]');
-        if (errEl) { errEl.textContent = error; }
+        if (errEl) { errEl.textContent = check.message; }
+        var bad = check.field && form.elements[check.field];
+        if (bad) {
+          bad.classList.add('input--error');
+          bad.setAttribute('aria-invalid', 'true');
+          if (typeof bad.focus === 'function') { bad.focus(); }
+        }
         if (window.VK && window.VK.notify) {
-          window.VK.notify(error, 'warning');
+          window.VK.notify(check.message, 'warning');
         }
         return;
       }
+      // 7734005: служебные разделители вычищаем и при сохранении
+      req.name = sanitizeText(req.name, 160);
+      req.bankName = sanitizeText(req.bankName, 160);
       saveRequisites(req, payment && payment.id);
       renderQrView();
     });

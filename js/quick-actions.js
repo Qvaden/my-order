@@ -234,13 +234,26 @@
       window.DB.getAll('meters'),
       window.DB.getAll('meter_readings')
     ]).then(function (res) {
-      var meters = res[0] || [];
+      var allMeters = res[0] || [];
       var readings = res[1] || [];
 
-      if (!meters.length) {
+      if (!allMeters.length) {
         toast('Сначала добавьте счётчик', 'info');
         if (window.App && window.App.navigate) { window.App.navigate('meters'); }
         if (window.Meters.openAddMeterForm) { window.Meters.openAddMeterForm(); }
+        return;
+      }
+
+      // 7734037: учитываем только счётчики активного объекта
+      var meters = (window.Properties && window.Properties.filter)
+        ? window.Properties.filter(allMeters)
+        : allMeters;
+      if (!meters.length) {
+        var propName = (window.Properties && window.Properties.getActive)
+          ? (window.Properties.getActive().title || 'выбранном объекте')
+          : 'выбранном объекте';
+        toast('На объекте «' + propName + '» пока нет счётчиков', 'info');
+        if (window.App && window.App.navigate) { window.App.navigate('meters'); }
         return;
       }
 
@@ -253,9 +266,21 @@
         if (String(r.date).slice(0, 7) === month) { covered[r.meterId] = true; }
       });
 
+      // 7734375: услуга в «чел.» (вывоз мусора) не требует ежемесячной
+      // подачи — предлагаем её только если других счётчиков нет.
+      function isFlat(m) {
+        return Boolean((window.Meters && window.Meters.isFlatRateMeter && window.Meters.isFlatRateMeter(m)) ||
+          (m && m.type === 'garbage'));
+      }
+
       var target = null;
       for (var i = 0; i < meters.length; i++) {
-        if (!covered[meters[i].id]) { target = meters[i]; break; }
+        if (!covered[meters[i].id] && !isFlat(meters[i])) { target = meters[i]; break; }
+      }
+      if (!target) {
+        for (var j = 0; j < meters.length; j++) {
+          if (!isFlat(meters[j])) { target = meters[j]; break; }
+        }
       }
       if (!target) { target = meters[0]; }
 

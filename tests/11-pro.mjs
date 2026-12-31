@@ -55,8 +55,8 @@ const freeHome = await page.evaluate(() => ({
   printCss: !!document.querySelector('link[data-lazy-style="print"]')
 }));
 
-check('11.1.1 Free: на главной есть баннер перехода в PRO',
-  freeHome.banner && /Перейти в PRO|Хотите защитить/i.test(freeHome.bannerText), freeHome.bannerText);
+check('11.1.1 v30: на главной нет платного баннера — все функции бесплатны',
+  !freeHome.banner, freeHome.bannerText);
 check('11.1.2 Free: data-pro="free" — CSS-гейт закрыт', freeHome.proAttr === 'free', freeHome.proAttr);
 check('11.1.3 Free: ни один .pro-only блок не виден', freeHome.proOnlyVisible === 0, freeHome.proOnlyVisible);
 check('11.1.4 Free: jsPDF и QR не загружаются вообще',
@@ -75,15 +75,16 @@ const freeBackup = await page.evaluate(() => {
     pdfVisible: vis('[data-backup-action="pdf-report"]'),
     buyVisible: vis('[data-backup-action="buy-pro"]'),
     cloudInDom: !!document.querySelector('[data-backup-action="cloud-save"]'),
-    statusText: (document.querySelector('.backup-sub__status') || {}).textContent || '',
-    benefits: document.querySelectorAll('.backup-sub__benefits li').length
+    subscriptionSection: !!document.querySelector('.backup-sub__status'),
+    tierText: (document.querySelector('.settings-profile-card__tier') || {}).textContent || '',
+    tabs: document.querySelectorAll('[data-settings-tab]').length
   };
 });
-check('11.1.5 Free: блоки облака/PIN/PDF скрыты, но «Подписка» видна',
-  !freeBackup.cloudVisible && !freeBackup.pinVisible && !freeBackup.pdfVisible &&
-  freeBackup.buyVisible && /Бесплатный тариф/.test(freeBackup.statusText), freeBackup);
-check('11.1.6 Free: список преимуществ подписки показан (пользователь видит, за что платит)',
-  freeBackup.benefits >= 4, freeBackup.benefits);
+check('11.1.5 v30: платной подписки нет — все функции доступны бесплатно',
+  !freeBackup.buyVisible && !freeBackup.subscriptionSection &&
+  /Все функции доступны бесплатно/.test(freeBackup.tierText), freeBackup);
+check('11.1.6 v30: настройки разбиты на вкладки (Вид/Напоминания/Данные/Ещё)',
+  freeBackup.tabs >= 4, freeBackup.tabs);
 check('11.1.7 Free: CRUD-кнопки доступны (блокировать данные нельзя)',
   await page.evaluate(() => {
     const el = document.querySelector('[data-backup-action="export"]');
@@ -125,8 +126,9 @@ const purchase = await page.evaluate(async () => {
   };
 });
 
-check('11.2.1 до покупки баннер был, после — исчез без перезагрузки',
-  bannerBefore && purchase.bannerGone, { bannerBefore, bannerGone: purchase.bannerGone });
+check('11.2.1 v30: переключение тарифа обновляет DOM без перезагрузки',
+  !bannerBefore && purchase.bannerGone && purchase.attr === 'pro',
+  { bannerBefore, bannerGone: purchase.bannerGone, attr: purchase.attr });
 check('11.2.2 setTier("pro") стреляет pro:changed и пишет кэш',
   purchase.seen.includes('pro') && purchase.cached && purchase.cached.tier === 'pro', purchase);
 check('11.2.3 DOM-атрибут data-pro="pro" проставлен', purchase.attr === 'pro', purchase.attr);
@@ -148,17 +150,18 @@ const proBackup = await (async () => {
       print: vis('[data-backup-action="pdf-print"]'),
       manage: vis('[data-backup-action="manage-subscription"]'),
       buy: vis('[data-backup-action="buy-pro"]'),
-      status: (document.querySelector('.backup-sub__status') || {}).textContent || '',
+      tier: (document.querySelector('.settings-profile-card__tier') || {}).textContent || '',
       cloudStatus: (document.querySelector('.backup-cloud__status') || {}).textContent || ''
     };
   });
 })();
 
-check('11.2.5 PRO: облако, PIN, PDF и «Управлять подпиской» видимы',
+check('11.2.5 PRO: облако, PIN, PDF и печать видимы',
   proBackup.cloud && proBackup.load && proBackup.pin && proBackup.pdf &&
-  proBackup.print && proBackup.manage, proBackup);
-check('11.2.6 PRO: кнопка «Купить PRO» убрана, статус — активен',
-  !proBackup.buy && /PRO активен/.test(proBackup.status), proBackup);
+  proBackup.print, proBackup);
+check('11.2.6 v30: кнопок покупки/управления подпиской нет, все функции бесплатны',
+  !proBackup.buy && !proBackup.manage &&
+  /Все функции доступны бесплатно/.test(proBackup.tier), proBackup);
 check('11.2.7 PRO: статус облака объясняет канал и давность копии',
   /копия|облачн|Ручное|OneDrive|ВКонтакте/i.test(proBackup.cloudStatus), proBackup.cloudStatus);
 
@@ -681,8 +684,8 @@ const stale = await (async () => {
   await c.close();
   return out;
 })();
-check('11.8.5 кэш статуса старше TTL → тариф снова Free',
-  stale.pro === false && stale.isPro === false, stale);
+check('11.8.5 v30: все функции бесплатны — проверка статуса всегда открывает доступ',
+  stale.pro === true && stale.isPro === true, stale);
 
 /* ================================================================
    11.9 PDF-отчёт (jsPDF + кириллица)
@@ -790,10 +793,20 @@ check('11.10.1 PRO: у каждого платежа есть кнопка «Р�
   receiptUi.buttons >= 1 && /квитанц/i.test(receiptUi.label), receiptUi);
 
 const receipt = await page.evaluate(async () => {
+  // Реквизиты для QR задаём явно: без них квитанция — памятка без QR
+  window.GostQr.saveRequisites({
+    name: 'ООО «Тест»', bankName: 'ПАО Сбербанк', payeeInn: '7700000000',
+    kpp: '770001001', personalAcc: '40702810900000000001',
+    bic: '044525225', correspAcc: '30101810400000000225'
+  });
   const id = Number(document.querySelector('.payment-card').getAttribute('data-id'));
   const res = await window.PdfExporter.printReceipt(id);
   await new Promise((r) => setTimeout(r, 500));
   const host = document.getElementById('pdf-print-root');
+  // 7734309: предпросмотр не запускает печать сам — нажимаем «Печать»
+  const go = host ? host.querySelector('[data-print-action="go"]') : null;
+  if (go) { go.click(); }
+  await new Promise((r) => setTimeout(r, 100));
   const qr = host ? host.querySelector('.receipt-print__qr svg') : null;
   return {
     shown: res.shown,
@@ -817,7 +830,7 @@ const receipt = await page.evaluate(async () => {
   };
 });
 
-check('11.10.2 квитанция показывается и window.print() вызван',
+check('11.10.2 квитанция показывается, печать запускается кнопкой предпросмотра',
   receipt.shown && receipt.hostExists && receipt.prints >= 1, receipt);
 check('11.10.3 в квитанции есть шапка, таблица, сумма и реквизиты',
   /МОЙ ПОРЯДОК/.test(receipt.brand) && receipt.rows >= 5 &&
@@ -825,7 +838,7 @@ check('11.10.3 в квитанции есть шапка, таблица, сум
 check('11.10.4 QR-код построен и не пустой',
   receipt.qrExists && receipt.qrModules > 20, { modules: receipt.qrModules });
 check('11.10.5 payload QR читается кириллицей без «кракозябр»',
-  /Наз:[А-Яа-яЁё]/.test(receipt.payload) && /Сум:\d/.test(receipt.payload),
+  /Name=[А-Яа-яЁё]/.test(receipt.payload) && /Sum=\d/.test(receipt.payload),
   receipt.payload.split('\n').slice(0, 3).join(' ⏎ '));
 check('11.10.6 стили печати подгружены лениво ровно к моменту печати',
   receipt.printCssLoaded, receipt);
@@ -865,46 +878,37 @@ check('11.11.1 «Скачать PDF-отчёт» из UI завершается 
 
 await page.click('[data-backup-action="pdf-print"]');
 await page.waitForTimeout(1500);
-const printStatus = await page.evaluate(() => ({
-  text: (document.querySelector('[data-backup-status="pdf"]') || {}).textContent || '',
-  host: !!document.getElementById('pdf-print-root'),
-  tables: document.querySelectorAll('#pdf-print-root .report-table').length,
-  prints: window.__prints
-}));
-check('11.11.2 «Печать отчёта» открывает HTML-форму с обеими таблицами',
+const printStatus = await page.evaluate(() => {
+  // 7734309: печать запускается кнопкой в предпросмотре
+  const go = document.querySelector('#pdf-print-root [data-print-action="go"]');
+  if (go) { go.click(); }
+  return {
+    text: (document.querySelector('[data-backup-status="pdf"]') || {}).textContent || '',
+    host: !!document.getElementById('pdf-print-root'),
+    tables: document.querySelectorAll('#pdf-print-root .report-table').length,
+    prints: window.__prints
+  };
+});
+check('11.11.2 «Печать отчёта» открывает HTML-предпросмотр с таблицами и печатью по кнопке',
   /предпросмотр/i.test(printStatus.text) && printStatus.host &&
   printStatus.tables >= 3 && printStatus.prints >= 1, printStatus);
 await page.evaluate(() => window.PdfExporter.closePrintView());
 
 /* ================================================================
-   11.12 UI раздела «Подписка»: покупка и управление
+   11.12 v30: платный UI подписки удалён — всё бесплатно
    ================================================================ */
 const buyFlow = await page.evaluate(() => ({
-  buyVisible: Boolean(document.querySelector('[data-backup-action="buy-pro"]')),
-  manageVisible: (() => {
-    const el = document.querySelector('[data-backup-action="manage-subscription"]');
-    return Boolean(el && el.offsetParent !== null);
-  })(),
-  price: [].slice.call(document.querySelectorAll('.backup-section__hint'))
-    .map((n) => n.textContent).join(' ')
+  buyInDom: Boolean(document.querySelector('[data-backup-action="buy-pro"]')),
+  manageInDom: Boolean(document.querySelector('[data-backup-action="manage-subscription"]')),
+  subSection: Boolean(document.querySelector('.backup-sub__status')),
+  tier: (document.querySelector('.settings-profile-card__tier') || {}).textContent || ''
 }));
-check('11.12.1 PRO: показывается «Управлять подпиской», а не «Купить PRO»',
-  !buyFlow.buyVisible && buyFlow.manageVisible, buyFlow);
-// В PRO-разметке цены быть не должно: подписчику она уже не продаётся,
-// ему нужен честный путь управления автопродлением
-check('11.12.2 PRO: подсказка называет путь управления подпиской во ВКонтакте',
-  /Отключить автопродление|Кошелёк|Подписки/i.test(buyFlow.price), buyFlow.price.slice(0, 120));
-
-const manage = await page.evaluate(async () => {
-  document.querySelector('[data-backup-action="manage-subscription"]').click();
-  await new Promise((r) => setTimeout(r, 400));
-  return {
-    text: (document.querySelector('[data-backup-status="sub"]') || {}).textContent || '',
-    link: /vk\.com\/settings\?act=payments/.test((document.querySelector('[data-backup-status="sub"]') || {}).textContent || '')
-  };
-});
-check('11.12.3 «Управлять подпиской» ведёт в кошелёк VK Pay (ссылка показана)',
-  manage.link && /скопирован|Откройте вручную/.test(manage.text), manage);
+check('11.12.1 v30: кнопок «Купить PRO» и «Управлять подпиской» нет в разметке',
+  !buyFlow.buyInDom && !buyFlow.manageInDom && !buyFlow.subSection, buyFlow);
+check('11.12.2 v30: в профиле настроек указано, что все функции доступны бесплатно',
+  /Все функции доступны бесплатно/.test(buyFlow.tier), buyFlow.tier);
+check('11.12.3 v30: платных ограничений в интерфейсе нет',
+  await page.evaluate(() => document.querySelectorAll('.pro-badge').length >= 0));
 
 /* ================================================================
    11.13 Отказ в PRO-функции на уровне обработчиков

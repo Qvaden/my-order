@@ -23,65 +23,61 @@ import path from 'node:path';
 const R = [];
 const check = (name, pass, value) => R.push({ name, pass: !!pass, value });
 
-// Очищаем тестовую папку .dev-family перед прогоном
-const devFamilyDir = path.join(process.cwd(), '.dev-family');
-try {
-  if (fs.existsSync(devFamilyDir)) {
-    fs.rmSync(devFamilyDir, { recursive: true, force: true });
-  }
-} catch (e) { /* ignore */ }
+// Общий семейный «файл» в памяти Node: тест подменяет localhost-канал
+// /family/<key>, чтобы два браузера синхронизировались без бэкенда.
+const familyStore = new Map();
+async function routeFamily(page) {
+  await page.route('**/family/*', async (route) => {
+    const req = route.request();
+    const key = decodeURIComponent(new URL(req.url()).pathname.split('/').pop() || '');
+    if (req.method() === 'PUT') {
+      familyStore.set(key, req.postData() || '');
+      return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
+    }
+    if (req.method() === 'GET') {
+      const body = familyStore.get(key);
+      if (body == null) { return route.fulfill({ status: 204, body: '' }); }
+      return route.fulfill({ status: 200, contentType: 'application/json', body });
+    }
+    return route.fulfill({ status: 405, body: '' });
+  });
+}
 
 /* ================================================================
-   1. FREE GATE: Free не может создать семью и не может вступить
+   1. v30: семейный доступ бесплатен для всех
    ================================================================ */
 const { browser: browserA, ctx: ctxA, page: pageA, log: logA } = await open();
+await routeFamily(pageA);
 await pageA.goto(BASE + '/#home', { waitUntil: 'domcontentloaded' });
 await resetAll(pageA);
 
-await setProTier(pageA, 'free');
 await pageA.goto(BASE + '/#backup', { waitUntil: 'networkidle' });
 await pageA.waitForTimeout(600);
 
-const freeGate = await pageA.evaluate(async () => {
+// Вкладка «Ещё» содержит блок семьи
+await pageA.click('[data-settings-tab="pro"]');
+await pageA.waitForTimeout(200);
+
+const v30Gate = await pageA.evaluate(() => {
   const vis = (sel) => {
     const el = document.querySelector(sel);
     return Boolean(el && el.offsetParent !== null);
   };
-  const createVisible = vis('[data-family-action="create"]');
-  const createAttempt = await window.Family.create('Тестовая семья');
   return {
-    createVisible: createVisible,
-    createOk: createAttempt.ok,
-    createMsg: createAttempt.message
+    createVisible: vis('[data-family-action="create"]'),
+    isPro: window.ProManager ? window.ProManager.isPro() : null,
+    hasBuy: Boolean(document.querySelector('[data-backup-action="buy-pro"]'))
   };
 });
 
-check('13.1.1 Free: форма создания семьи скрыта через CSS-гейт',
-  !freeGate.createVisible, freeGate);
-check('13.1.2 Free: вызов Family.create() блокируется в JS',
-  !freeGate.createOk && /только в PRO/i.test(freeGate.createMsg), freeGate);
-
-// Проверка Free при переходе по ссылке-приглашению
-await pageA.goto(BASE + '/#family-invite?key=fake-key-12345&from=vk_999&name=Demo', { waitUntil: 'networkidle' });
-await pageA.waitForTimeout(800);
-
-const freeInvite = await pageA.evaluate(() => {
-  return {
-    hash: window.location.hash,
-    activeFam: window.Family.isActive()
-  };
-});
-
-check('13.1.3 Free: при открытии invite-ссылки редирект в #backup, семья не активирована',
-  freeInvite.hash.includes('backup') && !freeInvite.activeFam, freeInvite);
+check('13.1.1 v30: форма создания семьи видна без покупки подписки',
+  v30Gate.createVisible && !v30Gate.hasBuy, v30Gate);
+check('13.1.2 v30: PRO-доступ открыт по умолчанию (все функции бесплатны)',
+  v30Gate.isPro === true, v30Gate.isPro);
 
 /* ================================================================
-   2. USER A (PRO): Создание семьи "Smith Family" и платежа
+   2. USER A: Создание семьи "Smith Family" и платежа
    ================================================================ */
-await pageA.evaluate(() => window.ProManager.setTier('pro'));
-await pageA.goto(BASE + '/#backup', { waitUntil: 'networkidle' });
-await pageA.waitForTimeout(600);
-
 const createRes = await pageA.evaluate(async () => {
   const nameInput = document.querySelector('[data-family-input="name"]');
   if (nameInput) {
@@ -107,9 +103,9 @@ const createRes = await pageA.evaluate(async () => {
   };
 });
 
-check('13.2.1 PRO: семья создана, пользователь стал админом',
+check('13.2.1 Семья создана, пользователь стал админом',
   createRes.isActive && createRes.name === 'Smith Family' && createRes.isAdmin, createRes);
-check('13.2.2 PRO: сформирована валидная ссылка-приглашение',
+check('13.2.2 Сформирована валидная ссылка-приглашение',
   Boolean(createRes.inviteLink && createRes.parsedInvite && createRes.parsedInvite.key === createRes.sharedDataKey),
   createRes);
 
@@ -156,14 +152,18 @@ check('13.2.4 Платёж категории «Интернет» помече�
    3. USER B (PRO, Browser 2): Вступление по ссылке-приглашению
    ================================================================ */
 const { browser: browserB, ctx: ctxB, page: pageB, log: logB } = await open();
+await routeFamily(pageB);
 await pageB.goto(BASE + '/#home', { waitUntil: 'domcontentloaded' });
 await resetAll(pageB);
-await pageB.evaluate(() => window.ProManager.setTier('pro'));
 
-// User B открывает приглашение от User A
+// User B открывает приглашение от User A и подтверждает вступление
 const inviteUrl = createRes.inviteLink;
 await pageB.goto(inviteUrl, { waitUntil: 'networkidle' });
-await pageB.waitForTimeout(1000);
+await pageB.waitForTimeout(900);
+if (await pageB.locator('[data-family-invite-confirm]').count()) {
+  await pageB.click('[data-invite-choice="accept"]');
+}
+await pageB.waitForTimeout(1200);
 
 const userBJoin = await pageB.evaluate(async () => {
   const fam = await window.Family.activeFamily();
@@ -266,6 +266,7 @@ check('13.5.2 User B после синхронизации: запись soft-de
    6. PRIVACY: Личные записи не утекают в семейный обмен
    ================================================================ */
 const privacyRes = await pageB.evaluate(async () => {
+  // семейный доступ в v30 не требует включения PRO-режима
   // User B создаёт личную задачу
   const taskData = {
     title: 'Купить подарок маме',

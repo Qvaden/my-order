@@ -76,6 +76,9 @@
   /** @type {string} Активный фильтр: all | pending | paid */
   var filter = FILTERS.ALL;
 
+  /** @type {string} 7734342: фильтр по категории ('' — все категории) */
+  var categoryFilter = '';
+
   /** @type {'date-asc'|'date-desc'} Активная сортировка */
   var sort = 'date-asc';
 
@@ -251,9 +254,40 @@
       return out.filter(function (p) { return p.status === 'pending'; });
     }
     if (filter === FILTERS.PAID) {
-      return out.filter(function (p) { return p.status === 'paid'; });
+      out = out.filter(function (p) { return p.status === 'paid'; });
+    }
+    // 7734342: фильтрация по категории
+    if (categoryFilter) {
+      out = out.filter(function (p) { return String(p.category || '') === categoryFilter; });
     }
     return out;
+  }
+
+  /**
+   * Эмодзи пользовательской категории (7734342).
+   * @param {string} category
+   * @returns {string}
+   */
+  function categoryIcon(category) {
+    if (!category || !window.Personalization || !window.Personalization.getCategories) { return ''; }
+    var list = window.Personalization.getCategories('payment') || [];
+    for (var i = 0; i < list.length; i++) {
+      if (String(list[i].name || '').toLowerCase() === String(category).toLowerCase()) {
+        return list[i].icon ? String(list[i].icon).replace(/[<>"'`]/g, '').slice(0, 8) : '';
+      }
+    }
+    return '';
+  }
+
+  /**
+   * Подпись категории с эмодзи для карточек, фильтров и селектов (7734342).
+   * @param {string} category
+   * @returns {string}
+   */
+  function categoryLabel(category) {
+    var name = String(category || '');
+    var icon = categoryIcon(name);
+    return icon ? (icon + ' ' + name) : name;
   }
 
   /**
@@ -392,12 +426,40 @@
 
     var scopeChips = window.FamilyUI ? window.FamilyUI.scopeChips('data-scope-filter') : '';
 
+    // 7734342: чипы категорий для фильтрации платежей
+    var seen = {};
+    var cats = [];
+    (allPayments || []).forEach(function (p) {
+      var c = String(p && p.category || '').trim();
+      if (c && !seen[c]) { seen[c] = true; cats.push(c); }
+    });
+    // Пользовательские категории с эмодзи подтягиваем даже если пока пусты
+    if (window.Personalization && window.Personalization.getCategories) {
+      (window.Personalization.getCategories('payment') || []).forEach(function (c) {
+        var name = String(c && c.name || '').trim();
+        if (name && !seen[name]) { seen[name] = true; cats.push(name); }
+      });
+    }
+    var catChips = '';
+    if (cats.length) {
+      catChips = '<div class="filter-row filter-row--categories" role="group" aria-label="Фильтр по категориям">' +
+        '<button type="button" class="chip' + (!categoryFilter ? ' chip--active' : '') + '" ' +
+          'data-category-filter="" aria-pressed="' + (!categoryFilter) + '">Все категории</button>' +
+        cats.map(function (c) {
+          var activeCat = categoryFilter === c;
+          return '<button type="button" class="chip' + (activeCat ? ' chip--active' : '') + '" ' +
+            'data-category-filter="' + esc(c) + '" aria-pressed="' + activeCat + '">' +
+            esc(categoryLabel(c)) + '</button>';
+        }).join('') +
+      '</div>';
+    }
+
     return '<div class="filter-row">' + chips +
       '<button type="button" class="chip" data-action="toggle-sort" aria-label="Изменить сортировку">' +
         sortLabel + ' ↕' +
       '</button>' +
       scopeChips +
-    '</div>';
+    '</div>' + catChips;
   }
 
   /**
@@ -420,7 +482,7 @@
           '<div class="payment-card__meta">' +
             '<span class="badge" style="background: ' + colors.bg + '; color: ' + colors.fg +
               '; --badge-fg: ' + colors.fg + ';">' +
-              esc(p.category) +
+              esc(categoryLabel(p.category)) +
             '</span>' +
             '<span class="payment-card__date">' + formatDate(p.date) + '</span>' +
              (window.FamilyUI ? window.FamilyUI.badgeHtml(p) : '') +
@@ -1090,6 +1152,7 @@
    * @param {Event} e
    */
   function onAppClick(e) {
+    if (window.App && window.App.getCurrentRoute && window.App.getCurrentRoute() !== 'payments') { return; }
     var actionEl = e.target.closest('[data-action]');
 
     if (actionEl) {
@@ -1121,6 +1184,7 @@
           return;
         case 'reset-filter':
           filter = FILTERS.ALL;
+          categoryFilter = '';
           paint();
           return;
         case 'toggle-sort':
@@ -1130,10 +1194,25 @@
       }
     }
 
+    // 7734342: клик по категории
+    var catChip = e.target.closest('[data-category-filter]');
+    if (catChip) {
+      var nextCat = catChip.getAttribute('data-category-filter') || '';
+      if (nextCat === categoryFilter) { return; }
+      categoryFilter = nextCat;
+      paint();
+      return;
+    }
+
     var chip = e.target.closest('[data-filter]');
     if (chip) {
-      filter = chip.getAttribute('data-filter');
+      // 7733813: повторный тап по активному табу не перерисовывает список
+      var nextFilter = chip.getAttribute('data-filter');
+      if (nextFilter === filter) { return; }
+      var prevScroll = window.scrollY || 0;
+      filter = nextFilter;
       paint();
+      if (typeof window.scrollTo === 'function') { window.scrollTo(0, prevScroll); }
       return;
     }
 

@@ -38,6 +38,8 @@
     cold: 59.80,        // Холодная вода, ₽/м³
     hot: 272.50,        // Горячая вода, ₽/м³
     electricity: 6.15,  // Электричество, ₽/кВт·ч
+    electricity_day: 7.20,   // Электроэнергия день (Т1), ₽/кВт·ч (7733796)
+    electricity_night: 3.60, // Электроэнергия ночь (Т2), ₽/кВт·ч (7733796)
     gas: 8.50,          // Газ, ₽/м³
     heating: 2500.00,   // Теплоснабжение, ₽/Гкал
     sewage: 35.00,      // Водоотведение, ₽/м³
@@ -49,6 +51,8 @@
     { key: 'cold',        label: 'Холодная вода', unit: 'м³',    icon: '💧' },
     { key: 'hot',         label: 'Горячая вода',  unit: 'м³',    icon: '♨️' },
     { key: 'electricity', label: 'Электричество', unit: 'кВт·ч', icon: '⚡' },
+    { key: 'electricity_day', label: 'Электричество — день (Т1)', unit: 'кВт·ч', icon: '☀️' },
+    { key: 'electricity_night', label: 'Электричество — ночь (Т2)', unit: 'кВт·ч', icon: '🌙' },
     { key: 'gas',         label: 'Газ',           unit: 'м³',    icon: '🔥' },
     { key: 'heating',     label: 'Теплоснабжение', unit: 'Гкал', icon: '🏠' },
     { key: 'sewage',      label: 'Водоотведение', unit: 'м³',    icon: '🚿' },
@@ -356,8 +360,17 @@
         ? mReadings[0].value
         : (typeof m.initialValue === 'number' ? m.initialValue : null);
 
+      var flatRate = Boolean(
+        (window.Meters && window.Meters.isFlatRateMeter && window.Meters.isFlatRateMeter(m)) ||
+        m.type === 'garbage'
+      );
+
       var delta = 0;
-      if (mReadings.length >= 2) {
+      if (flatRate) {
+        // 7734375: услуга в «чел.» (вывоз мусора) — плата за месяц равна
+        // количеству проживающих × тариф, а не разности одинаковых значений.
+        delta = typeof currentVal === 'number' ? currentVal : 0;
+      } else if (mReadings.length >= 2) {
         delta = mReadings[0].value - mReadings[1].value;
       } else if (mReadings.length === 1 && typeof m.initialValue === 'number') {
         delta = mReadings[0].value - m.initialValue;
@@ -518,6 +531,10 @@
       };
       if (window.Family && typeof window.Family.stampScope === 'function') {
         window.Family.stampScope(taskData, 'tasks', false);
+      }
+      // 7733569: задачи чек-листа привязываем к выбранному объекту недвижимости
+      if (window.Properties && typeof window.Properties.stamp === 'function') {
+        window.Properties.stamp(taskData);
       }
       return window.DB.add('tasks', taskData);
     });
@@ -699,12 +716,13 @@
     return Math.round((target.getTime() - now.getTime()) / 86400000);
   }
 
-  function addWarranty(item) {
+  function addWarranty(item, editId) {
     if (!isPro()) {
       toast('Склад гарантий и чеков доступен в подписке PRO', 'error');
       return Promise.resolve({ ok: false, message: 'Требуется подписка PRO' });
     }
-    var title = item && item.title ? String(item.title).trim() : '';
+    item = item || {};
+    var title = item.title ? String(item.title).trim() : '';
     if (!title) {
       return Promise.resolve({ ok: false, message: 'Укажите название покупки или техники' });
     }
@@ -742,21 +760,43 @@
     var storageLocation = item.storageLocation ? String(item.storageLocation).trim() : 'Папка с документами';
     if (storageLocation.length > 120) { storageLocation = storageLocation.slice(0, 120); }
 
+    // 7733761: ссылка на электронный чек и фото чека (data URL).
+    var receiptUrl = item.receiptUrl ? String(item.receiptUrl).trim().slice(0, 500) : '';
+    if (receiptUrl && !/^https?:\/\//i.test(receiptUrl)) {
+      return Promise.resolve({ ok: false, message: 'Ссылка на чек должна начинаться с http:// или https://' });
+    }
+    var receiptPhoto = item.receiptPhoto && /^data:image\//.test(String(item.receiptPhoto))
+      ? String(item.receiptPhoto).slice(0, 1500000) : '';
+
+    var list = getWarranties();
+    var existing = null;
+    if (editId !== undefined && editId !== null) {
+      for (var i = 0; i < list.length; i++) {
+        if (Number(list[i].id) === Number(editId)) { existing = list[i]; break; }
+      }
+      if (!existing) { return Promise.resolve({ ok: false, message: 'Запись не найдена' }); }
+    }
+
     var record = {
-      id: Date.now() + Math.floor(Math.random() * 1000),
+      id: existing ? Number(existing.id) : Date.now() + Math.floor(Math.random() * 1000),
       title: title,
       purchaseDate: purchaseDate,
       warrantyMonths: warrantyMonths,
       expiryDate: expiryDate,
       priceRub: Math.round(priceRub * 100) / 100,
       storageLocation: storageLocation,
-      createdAt: new Date().toISOString()
+      receiptUrl: receiptUrl,
+      receiptPhoto: receiptPhoto || (existing && existing.receiptPhoto) || '',
+      createdAt: existing ? existing.createdAt : new Date().toISOString()
     };
 
-    var list = getWarranties();
-    list.unshift(record);
+    if (existing) {
+      list = list.map(function (w) { return Number(w.id) === Number(existing.id) ? record : w; });
+    } else {
+      list.unshift(record);
+    }
     return saveWarrantiesList(list).then(function () {
-      toast('Гарантийный талон сохранён на складе', 'success');
+      toast(existing ? 'Запись обновлена' : 'Гарантийный талон сохранён на складе', 'success');
       return { ok: true, item: record };
     });
   }
@@ -810,14 +850,25 @@
     });
   }
 
-  function renderWarrantiesSectionHtml() {
+  function renderWarrantiesSectionHtml(docFilter) {
     if (!isPro()) { return ''; }
 
     var list = getWarranties();
     var totalValueRub = 0;
     var activeCount = 0;
 
-    var cardsHtml = list.map(function (w) {
+    var visibleList = list.filter(function (w) {
+      if (!docFilter || docFilter === 'all') { return true; }
+      var days = getWarrantyDaysLeft(w.expiryDate);
+      var daysToPurchase = getWarrantyDaysLeft(w.purchaseDate);
+      if (daysToPurchase > 0) { return docFilter === 'active'; }
+      if (docFilter === 'expired') { return days < 0; }
+      if (docFilter === 'active') { return days >= 0; }
+      if (docFilter === 'expiring') { return days >= 0 && days <= 30; }
+      return true;
+    });
+
+    var cardsHtml = visibleList.map(function (w) {
       var days = getWarrantyDaysLeft(w.expiryDate);
       var daysToPurchase = getWarrantyDaysLeft(w.purchaseDate);
       var statusCls = 'status-badge--active status-badge--ok';
@@ -853,13 +904,30 @@
           '<span class="status-badge ' + statusCls + '">' + esc(statusText) + '</span>' +
         '</div>' +
         '<div class="warranty-item-card__location">' +
-          '📍 Где лежит чек/коробка: <strong>' + esc(w.storageLocation) + '</strong>' +
+          '📍 Где лежит чек / гарантия: <strong>' + esc(w.storageLocation) + '</strong>' +
         '</div>' +
+        (w.receiptUrl || w.receiptPhoto
+          ? '<div class="warranty-item-card__receipt" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px;">' +
+              (w.receiptUrl
+                ? '<a class="backup-link" href="' + esc(w.receiptUrl) + '" target="_blank" rel="noopener noreferrer">Электронный чек</a>'
+                : '') +
+              (w.receiptPhoto
+                ? '<a href="' + esc(w.receiptPhoto) + '" target="_blank" rel="noopener noreferrer">' +
+                    '<img src="' + esc(w.receiptPhoto) + '" alt="Фото чека" style="max-height:56px;border-radius:8px;border:1px solid var(--color-border);">' +
+                  '</a>'
+                : '') +
+            '</div>'
+          : '') +
         '<div class="warranty-item-card__foot">' +
           '<span class="warranty-item-card__expiry">Гарантия до: ' + formatDateRu(w.expiryDate) + '</span>' +
-          '<button type="button" class="btn btn--ghost btn--sm" data-warranty-action="delete" data-id="' + w.id + '">' +
-            'Удалить' +
-          '</button>' +
+          '<span style="display:inline-flex;gap:4px;">' +
+            '<button type="button" class="btn btn--ghost btn--sm" data-warranty-action="edit" data-id="' + w.id + '">' +
+              'Изменить' +
+            '</button>' +
+            '<button type="button" class="btn btn--ghost btn--sm" data-warranty-action="delete" data-id="' + w.id + '">' +
+              'Удалить' +
+            '</button>' +
+          '</span>' +
         '</div>' +
       '</div>';
     }).join('');
@@ -883,45 +951,64 @@
           '+ Чек / Гарантия' +
         '</button>' +
       '</div>' +
-      (list.length > 0 ? '<div class="warranty-vault-list">' + cardsHtml + '</div>' : emptyBox) +
+      (visibleList.length > 0 ? '<div class="warranty-vault-list">' + cardsHtml + '</div>'
+        : (list.length > 0 ? '<div class="warranty-empty">В этом фильтре записей нет.</div>' : emptyBox)) +
     '</section>';
   }
 
-  function openAddWarrantyModal(onSaved) {
-    var html = '<h2 class="modal-content__title">📦 Новая гарантия или чек</h2>' +
+  function openAddWarrantyModal(onSaved, editId) {
+    var editing = null;
+    if (editId !== undefined && editId !== null) {
+      getWarranties().forEach(function (w) {
+        if (Number(w.id) === Number(editId)) { editing = w; }
+      });
+      if (!editing) { return false; }
+    }
+    var html = '<h2 class="modal-content__title">' + (editing ? '📦 Изменить запись' : '📦 Новая гарантия или чек') + '</h2>' +
       '<form id="warranty-form" novalidate>' +
         '<div class="form-group">' +
           '<label class="form-label" for="w-title">Техника / Покупка</label>' +
           '<input class="form-input" id="w-title" name="title" type="text" maxlength="100" ' +
-            'placeholder="Например: пылесос" required>' +
+            'placeholder="Например: пылесос" value="' + esc(editing ? editing.title : '') + '" required>' +
           '<div class="form-error" id="w-err"></div>' +
         '</div>' +
         '<div class="form-group">' +
           '<label class="form-label" for="w-price">Стоимость покупки (\u20BD)</label>' +
-          '<input class="form-input" id="w-price" name="priceRub" type="text" inputmode="decimal" maxlength="15" placeholder="34990">' +
+          '<input class="form-input" id="w-price" name="priceRub" type="text" inputmode="decimal" maxlength="15" placeholder="34990" value="' + esc(editing && editing.priceRub ? editing.priceRub : '') + '">' +
           '<div class="form-error" id="w-price-err"></div>' +
         '</div>' +
         '<div class="flex gap-3">' +
           '<div class="form-group" style="flex:1;">' +
             '<label class="form-label" for="w-date">Дата покупки</label>' +
-            '<input class="form-input" id="w-date" name="purchaseDate" type="date" max="' + isoOffsetDays(0) + '" value="' + isoOffsetDays(0) + '">' +
+            '<input class="form-input" id="w-date" name="purchaseDate" type="date" max="' + isoOffsetDays(0) + '" value="' + esc(editing ? editing.purchaseDate : isoOffsetDays(0)) + '">' +
             '<div class="form-error" id="w-date-err"></div>' +
           '</div>' +
           '<div class="form-group" style="flex:1;">' +
             '<label class="form-label" for="w-months">Гарантия (мес.)</label>' +
             '<select class="form-select" id="w-months" name="warrantyMonths">' +
-              '<option value="6">6 месяцев</option>' +
-              '<option value="12" selected>12 месяцев (1 год)</option>' +
-              '<option value="24">24 месяца (2 года)</option>' +
-              '<option value="36">36 месяцев (3 года)</option>' +
-              '<option value="60">60 месяцев (5 лет)</option>' +
+              [6, 12, 24, 36, 60].map(function (m) {
+                var cur = editing ? Number(editing.warrantyMonths) : 12;
+                return '<option value="' + m + '"' + (cur === m ? ' selected' : '') + '>' + m + ' мес.</option>';
+              }).join('') +
             '</select>' +
           '</div>' +
         '</div>' +
         '<div class="form-group">' +
-          '<label class="form-label" for="w-loc">📍 Где лежит чек / коробка?</label>' +
+          '<label class="form-label" for="w-loc">📍 Где лежит чек / гарантия?</label>' +
           '<input class="form-input" id="w-loc" name="storageLocation" type="text" maxlength="120" ' +
-            'placeholder="Например: шкаф на кухне">' +
+            'placeholder="Например: шкаф на кухне" value="' + esc(editing ? editing.storageLocation : '') + '">' +
+        '</div>' +
+        '<div class="form-group">' +
+          '<label class="form-label" for="w-url">Ссылка на электронный чек</label>' +
+          '<input class="form-input" id="w-url" name="receiptUrl" type="url" maxlength="500" ' +
+            'placeholder="https://..." value="' + esc(editing && editing.receiptUrl ? editing.receiptUrl : '') + '">' +
+        '</div>' +
+        '<div class="form-group">' +
+          '<label class="form-label" for="w-photo">Фото чека</label>' +
+          '<input class="form-input" id="w-photo" name="receiptPhoto" type="file" accept="image/*">' +
+          (editing && editing.receiptPhoto
+            ? '<div style="margin-top:6px;"><img src="' + esc(editing.receiptPhoto) + '" alt="Фото чека" style="max-height:64px;border-radius:8px;"></div>'
+            : '') +
         '</div>' +
         '<div class="form-error" id="w-save-err" role="alert"></div>' +
         '<div class="flex gap-3 mt-4">' +
@@ -932,6 +1019,32 @@
 
     openModal(html, function (card, close) {
       card.querySelector('[data-warranty-cancel]').addEventListener('click', close);
+      var photoData = '';
+      var photoInput = card.querySelector('[name="receiptPhoto"]');
+      if (photoInput) {
+        photoInput.addEventListener('change', function () {
+          var file = photoInput.files && photoInput.files[0];
+          if (!file) { return; }
+          var reader = new FileReader();
+          reader.onload = function () {
+            var img = new Image();
+            img.onload = function () {
+              try {
+                var maxSide = 900;
+                var scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+                var canvas = document.createElement('canvas');
+                canvas.width = Math.round((img.width || 1) * scale);
+                canvas.height = Math.round((img.height || 1) * scale);
+                canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+                photoData = canvas.toDataURL('image/jpeg', 0.72);
+              } catch (err) { photoData = ''; }
+            };
+            img.onerror = function () { photoData = ''; };
+            img.src = String(reader.result || '');
+          };
+          reader.readAsDataURL(file);
+        });
+      }
 
       // Баг 7732019: в поле стоимости не пропускаем буквы и посторонние символы.
       var priceInput = card.querySelector('[name="priceRub"]');
@@ -985,8 +1098,10 @@
           priceRub: priceRaw,
           purchaseDate: purchaseDate,
           warrantyMonths: card.querySelector('[name="warrantyMonths"]').value,
-          storageLocation: card.querySelector('[name="storageLocation"]').value
-        }).then(function (res) {
+          storageLocation: card.querySelector('[name="storageLocation"]').value,
+          receiptUrl: card.querySelector('[name="receiptUrl"]') ? card.querySelector('[name="receiptUrl"]').value : '',
+          receiptPhoto: photoData
+        }, editing ? editing.id : undefined).then(function (res) {
           if (res.ok) {
             close();
             if (typeof onSaved === 'function') { onSaved(res.item); }
@@ -1124,6 +1239,11 @@
      8. [PRO #6] 🎯 СЕМЕЙНАЯ ЦЕЛЬ НАКОПЛЕНИЙ («КОПИЛКА»)
      ================================================================ */
 
+  /** Отрицательное число в поле суммы (7733800): сообщаем про минус, а не про цифры. */
+  function isNegativeMoneyInput(raw) {
+    return /^\s*-\s*\d/.test(String(raw === undefined || raw === null ? '' : raw));
+  }
+
   function getSavingsGoal() {
     var saved = lsReadJson(LS_SAVINGS, null);
     if (!saved || typeof saved !== 'object') {
@@ -1153,9 +1273,16 @@
     if (data && typeof data === 'object') {
       if (data.title !== undefined) {
         var title = String(data.title || '').trim();
-        if (title) { current.title = title.slice(0, 80); }
+        // 7734689: пустое название — ошибка, а не молчаливый успех.
+        if (!title) {
+          return Promise.resolve({ ok: false, message: 'Укажите название цели' });
+        }
+        current.title = title.slice(0, 80);
       }
       if (data.targetRub !== undefined) {
+        if (isNegativeMoneyInput(data.targetRub)) {
+          return Promise.resolve({ ok: false, message: 'Целевая сумма должна быть больше 0 ₽' });
+        }
         var t = parseMoneyInput(data.targetRub);
         if (t === null) {
           return Promise.resolve({ ok: false, message: 'Введите целевую сумму цифрами, например 150000' });
@@ -1163,9 +1290,15 @@
         if (t > MAX_RUB_AMOUNT) {
           return Promise.resolve({ ok: false, message: 'Слишком большая сумма — не более 1 000 000 000 ₽' });
         }
-        if (t >= 100) { current.targetRub = t; }
+        if (t < 100) {
+          return Promise.resolve({ ok: false, message: 'Минимальная цель — 100 ₽' });
+        }
+        current.targetRub = t;
       }
       if (data.currentRub !== undefined) {
+        if (isNegativeMoneyInput(data.currentRub)) {
+          return Promise.resolve({ ok: false, message: 'Накопленная сумма не может быть отрицательной' });
+        }
         var c = parseMoneyInput(data.currentRub);
         if (c === null) {
           return Promise.resolve({ ok: false, message: 'Введите накопленную сумму цифрами, например 50000' });
@@ -1192,6 +1325,9 @@
     if (!isPro()) {
       toast('Семейная копилка доступна в подписке PRO', 'error');
       return Promise.resolve({ ok: false, message: 'Требуется PRO' });
+    }
+    if (isNegativeMoneyInput(amountRub)) {
+      return Promise.resolve({ ok: false, message: 'Сумма взноса должна быть больше 0 ₽' });
     }
     var addVal = parseMoneyInput(amountRub);
     if (addVal === null) {

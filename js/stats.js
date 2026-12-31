@@ -57,6 +57,13 @@
    * @param {number} kopecks
    * @returns {string}
    */
+  function fmtNum(value) {
+    var num = Number(value);
+    if (!isFinite(num)) { return String(value); }
+    try { return num.toLocaleString('ru-RU', { maximumFractionDigits: 3 }); }
+    catch (err) { return String(num).replace('.', ','); }
+  }
+
   function formatMoney(kopecks) {
     if (!Number.isInteger(kopecks)) return '—';
     var negative = kopecks < 0;
@@ -68,6 +75,30 @@
       ? rublesStr + ',' + String(cents).padStart(2, '0')
       : rublesStr;
     return (negative ? '\u2212' : '') + value + ' \u20BD';
+  }
+
+  /**
+   * Компактный формат для крупных сумм в карточках статистики (7733750):
+   * миллионы и миллиарды рублей не обрезаются по правому краю.
+   * @param {number} kopecks
+   * @returns {string}
+   */
+  function formatMoneyCompact(kopecks) {
+    if (!Number.isInteger(kopecks)) return '—';
+    var negative = kopecks < 0;
+    var abs = Math.abs(kopecks);
+    var sign = negative ? '\u2212' : '';
+    function fmt(num) {
+      try { return num.toLocaleString('ru-RU', { maximumFractionDigits: 2 }); }
+      catch (err) { return String(Math.round(num * 100) / 100).replace('.', ','); }
+    }
+    if (abs >= 100000000000) {
+      return sign + fmt(abs / 100000000000) + '\u00A0млрд\u00A0\u20BD';
+    }
+    if (abs >= 100000000) {
+      return sign + fmt(abs / 100000000) + '\u00A0млн\u00A0\u20BD';
+    }
+    return formatMoney(kopecks);
   }
 
   /**
@@ -89,7 +120,9 @@
    */
   function getPeriodRange(period) {
     var now = new Date();
-    var end = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    // 7733795: период включает весь текущий месяц целиком, чтобы в карточке
+    // «Ожидает оплаты» учитывались и будущие платежи этого месяца.
+    var end = new Date(now.getFullYear(), now.getMonth() + 1, 0);
 
     var start;
     if (period === 'month') {
@@ -145,9 +178,16 @@
    * Сводка по платежам за период
    * @returns {Promise<{paid: number, pending: number, total: number, byCategory: Array}>}
    */
+  /** Фильтр по активному объекту недвижимости (7733805). */
+  function scopeByProperty(rows) {
+    return (window.Properties && window.Properties.filter)
+      ? window.Properties.filter(rows) : rows;
+  }
+
   function getPaymentStats() {
     var range = getPeriodRange(activePeriod);
     return window.DB.getAll('payments').then(function (payments) {
+      payments = scopeByProperty(payments || []);
       var paid = 0, pending = 0, total = 0;
       var byCategory = {};
 
@@ -180,6 +220,7 @@
   function getTaskStats() {
     var range = getPeriodRange(activePeriod);
     return window.DB.getAll('tasks').then(function (tasks) {
+      tasks = scopeByProperty(tasks || []);
       var total = 0, completed = 0;
       var byPriority = {
         high: { total: 0, completed: 0 },
@@ -219,6 +260,7 @@
                     String(cutoff.getDate()).padStart(2, '0');
 
     return window.DB.getAll('documents').then(function (docs) {
+      docs = scopeByProperty(docs || []);
       var expiring = [];
       for (var i = 0; i < docs.length; i++) {
         var d = docs[i];
@@ -248,7 +290,7 @@
       window.DB.getAll('meters'),
       window.DB.getAll('meter_readings')
     ]).then(function (results) {
-      var meters = results[0];
+      var meters = scopeByProperty(results[0] || []);
       var readings = results[1];
       var range = getPeriodRange(activePeriod);
       var out = [];
@@ -349,11 +391,11 @@
     return '<div class="stats-grid">' +
       '<div class="stats-card stats-card--paid">' +
         '<div class="stats-card__label">Оплачено</div>' +
-        '<div class="stats-card__value summary-card__value--paid">' + formatMoney(stats.paid) + '</div>' +
+        '<div class="stats-card__value summary-card__value--paid">' + formatMoneyCompact(stats.paid) + '</div>' +
       '</div>' +
       '<div class="stats-card stats-card--pending">' +
         '<div class="stats-card__label">Ожидает оплаты</div>' +
-        '<div class="stats-card__value summary-card__value--pending">' + formatMoney(stats.pending) + '</div>' +
+        '<div class="stats-card__value summary-card__value--pending">' + formatMoneyCompact(stats.pending) + '</div>' +
       '</div>' +
       '<div class="stats-card stats-card--tasks">' +
         '<div class="stats-card__label">Выполнено задач</div>' +
@@ -435,7 +477,12 @@
         // поэтому circle внутри него превращался в эллипс. Точки вынесены
         // в HTML-дивы поверх графика — они не наследуют искажение и всегда
         // идеально круглые (border-radius:50%), диаметр 7px.
-        var tipText = escAttr(formatDate(r.date) + ': ' + val + ' ' + m.unit);
+        // 7733753: единый десятичный разделитель (запятая) на всех экранах
+        var valText = (function () {
+          try { return Number(val).toLocaleString('ru-RU', { maximumFractionDigits: 3 }); }
+          catch (err) { return String(val).replace('.', ','); }
+        })();
+        var tipText = escAttr(formatDate(r.date) + ': ' + valText + ' ' + m.unit);
         dots += '<span class="stats-chart__dot" ' +
           'style="left:' + (x / svgW * 100).toFixed(3) + '%;top:' + (y / svgH * 100).toFixed(3) + '%;" ' +
           'data-tooltip="' + tipText + '" title="' + tipText + '"></span>';
@@ -444,8 +491,8 @@
       html += '<div class="stats-chart">' +
         '<div class="stats-chart__info">' +
           '<div class="stats-chart__label">' + esc(m.label) + '</div>' +
-          '<div class="stats-chart__value">' + (m.current !== null ? m.current + ' ' + m.unit : '\u2014') + '</div>' +
-          '<div class="stats-chart__hint">' + (m.consumption !== 0 ? 'Расход: ' + m.consumption + ' ' + m.unit : 'Нет данных') + '</div>' +
+          '<div class="stats-chart__value">' + (m.current !== null ? fmtNum(m.current) + ' ' + m.unit : '\u2014') + '</div>' +
+          '<div class="stats-chart__hint">' + (m.consumption !== 0 ? 'Расход: ' + fmtNum(m.consumption) + ' ' + m.unit : 'Нет данных') + '</div>' +
         '</div>' +
         '<div class="stats-chart__graph">' +
           '<svg class="stats-chart__svg" viewBox="0 0 ' + svgW + ' ' + svgH + '" preserveAspectRatio="none">' +
@@ -579,11 +626,22 @@
     return payments.total > 0 || tasks.total > 0 || docs.length > 0 || meters.length > 0;
   }
 
+  /**
+   * Шапка раздела с кнопкой «Назад» (7733548).
+   * @returns {string}
+   */
+  function headerHtml() {
+    return '<header class="page-header page-header--settings">' +
+        '<button type="button" class="page-back-btn" data-stats-action="back" aria-label="Назад на главную">← Назад</button>' +
+        '<span>Статистика</span>' +
+      '</header>';
+  }
+
   function render() {
     var el = getAppEl();
     if (!el) return;
 
-    el.innerHTML = '<header class="page-header">Статистика</header>' +
+    el.innerHTML = headerHtml() +
       periodToggleHtml() +
       skeletonHtml();
 
@@ -608,12 +666,12 @@
       if (!onStatsScreen()) { return; }
 
       if (!hasAnyData(payments, tasks, docs, meters)) {
-        el.innerHTML = '<header class="page-header">Статистика</header>' +
+        el.innerHTML = headerHtml() +
           periodToggleHtml() + emptyHtml();
         return;
       }
 
-      var html = '<header class="page-header">Статистика</header>' +
+      var html = headerHtml() +
         periodToggleHtml() +
         summaryCardsHtml({ paid: payments.paid, pending: payments.pending, tasks: tasks, docs: docs }) +
         categoryBarsHtml(payments.byCategory, payments.total) +
@@ -653,7 +711,7 @@
       }
     }).catch(function (err) {
       console.error('[Stats] Ошибка загрузки:', err);
-      el.innerHTML = '<header class="page-header">Статистика</header>' +
+      el.innerHTML = headerHtml() +
         '<section class="empty-state">' +
           '<div class="empty-state__icon" aria-hidden="true">\u26A0\uFE0F</div>' +
           '<h2 class="empty-state__title">Не удалось загрузить</h2>' +
@@ -1180,9 +1238,9 @@
       window.DB.getAll('meters'),
       window.DB.getAll('meter_readings')
     ]).then(function (results) {
-      var payments = results[0] || [];
-      var tasks = results[1] || [];
-      var meters = results[2] || [];
+      var payments = scopeByProperty(results[0] || []);
+      var tasks = scopeByProperty(results[1] || []);
+      var meters = scopeByProperty(results[2] || []);
       var readings = results[3] || [];
 
       proLoading = false;
@@ -1310,6 +1368,7 @@
 
   function onAppClick(e) {
     if (!e.target.closest) { return; }
+    if (window.App && window.App.getCurrentRoute && window.App.getCurrentRoute() !== 'stats') { return; }
 
     var savingsEl = e.target.closest('[data-savings-action]');
     if (savingsEl && window.ValuePack && window.ValuePack.openSavingsGoalModal) {
@@ -1322,7 +1381,10 @@
     if (actionEl) {
       var action = actionEl.getAttribute('data-stats-action');
       if (action === 'retry') { render(); }
-      else if (action === 'go-home') { window.location.hash = 'home'; }
+      else if (action === 'back' || action === 'go-home') {
+        if (window.App && window.App.navigate) { window.App.navigate('home'); }
+        else { window.location.hash = 'home'; }
+      }
       else if (action === 'ics-export') { handleIcsExport(actionEl); }
       else if (action === 'csv-export' && window.ValuePack) { window.ValuePack.downloadCsv(); }
       else if (action === 'ics-settings') { window.location.hash = 'backup'; }
@@ -1359,6 +1421,7 @@
     getDocumentStats: getDocumentStats,
     getMeterStats: getMeterStats,
     formatMoney: formatMoney,
+    formatMoneyCompact: formatMoneyCompact,
     formatDate: formatDate,
 
     // Этап 12.5 (PRO)

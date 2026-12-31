@@ -72,9 +72,12 @@
       // 1. Платежи
       var overduePayments = 0;
       var pendingPayments = 0;
+      var paidPayments = 0;
       for (var i = 0; i < payments.length; i++) {
         var p = payments[i];
-        if (p.status === 'pending') {
+        if (p.status === 'paid') {
+          paidPayments++;
+        } else if (p.status === 'pending') {
           pendingPayments++;
           if (p.date && p.date < todayIso) {
             overduePayments++;
@@ -132,7 +135,10 @@
 
       var badges = BADGES_DEF.map(function (b) {
         var unlocked = false;
-        if (b.id === 'bill_master') unlocked = (overduePayments === 0 && payments.length > 0);
+        // 7733747: награда только когда все платежи закрыты, а не при 0 оплат
+        if (b.id === 'bill_master') {
+          unlocked = (overduePayments === 0 && pendingPayments === 0 && paidPayments > 0);
+        }
         if (b.id === 'meter_keeper') unlocked = (unreadMeters === 0 && meters.length > 0);
         if (b.id === 'task_hero') unlocked = (overdueTasks === 0 && tasks.length > 0);
         if (b.id === 'safe_home') unlocked = isPin;
@@ -148,7 +154,8 @@
       } else if (score < 75) {
         rank = 'Порядок наводится';
         rankIcon = '🌱';
-      } else if (score < 90) {
+      } else if (score < 90 || deductions > 0) {
+        // 7733747: «Идеальный порядок» — только при нулевых штрафах
         rank = 'Домашний мастер';
         rankIcon = '⭐';
       }

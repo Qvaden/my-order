@@ -70,10 +70,11 @@
 
   /** Колонки таблицы счётчиков. */
   var METER_COLS = [
-    { title: 'Счётчик', ratio: 0.31, align: 'left' },
-    { title: 'Текущее', ratio: 0.18, align: 'right' },
-    { title: 'Предыдущее', ratio: 0.19, align: 'right' },
-    { title: 'Расход', ratio: 0.32, align: 'right' }
+    { title: 'Счётчик', ratio: 0.32, align: 'left' },
+    // 7733790: колонка «Текущее» должна вмещать «112,1 (28.12.2026)»
+    { title: 'Текущее', ratio: 0.26, align: 'right' },
+    { title: 'Предыдущее', ratio: 0.14, align: 'right' },
+    { title: 'Расход', ratio: 0.28, align: 'right' }
   ];
 
   /** @const {Object.<string, string>} Подписи статусов — как в UI */
@@ -187,7 +188,9 @@
    */
   function getPeriodRange(period) {
     var now = new Date();
-    var end = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    // 7733795: тот же период, что в статистике — текущий месяц целиком,
+    // включая будущие платежи, чтобы цифры отчёта и экрана совпадали.
+    var end = new Date(now.getFullYear(), now.getMonth() + 1, 0);
     var start;
 
     if (period === 'year') {
@@ -212,6 +215,69 @@
     return { start: toISO(start), end: toISO(end), period: period };
   }
 
+  /** Прибавляет месяцы к ISO-дате с ограничением числа последним днём месяца. */
+  function addMonthsIso(iso, months) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''));
+    if (!m) { return null; }
+    var y = Number(m[1]);
+    var mo = Number(m[2]) - 1;
+    var day = Number(m[3]);
+    var total = mo + months;
+    var ty = y + Math.floor(total / 12);
+    var tm = ((total % 12) + 12) % 12;
+    var lastDay = new Date(ty, tm + 1, 0).getDate();
+    var td = Math.min(day, lastDay);
+    return ty + '-' + String(tm + 1).padStart(2, '0') + '-' + String(td).padStart(2, '0');
+  }
+
+  /**
+   * Разворачивает повторяющиеся платежи в отдельные записи периода.
+   * @param {Array} allPayments
+   * @param {{start: string, end: string}} range
+   * @returns {Array}
+   */
+  function expandRecurringPayments(allPayments, range) {
+    var out = [];
+    (allPayments || []).forEach(function (p) {
+      if (!p || !p.date) { return; }
+      var step = 0;
+      if (p.frequency === 'monthly') { step = 1; }
+      else if (p.frequency === 'quarterly') { step = 3; }
+      else if (p.frequency === 'yearly') { step = 12; }
+
+      if (!step) {
+        if (p.date >= range.start && p.date <= range.end) { out.push(p); }
+        return;
+      }
+
+      var cur = p.date;
+      var guard = 0;
+      while (cur && cur <= range.end && guard < 600) {
+        guard++;
+        if (cur >= range.start) {
+          var override = p.periodStatuses && p.periodStatuses[cur]
+            ? p.periodStatuses[cur]
+            : p.status;
+          out.push({
+            id: p.id,
+            title: p.title,
+            amount: p.amount,
+            category: p.category,
+            frequency: p.frequency,
+            date: cur,
+            occurrenceDate: cur,
+            isRecurringOccurrence: true,
+            status: override || p.status
+          });
+        }
+        var next = addMonthsIso(cur, step);
+        if (!next || next <= cur) { break; }
+        cur = next;
+      }
+    });
+    return out;
+  }
+
   /**
    * Собирает данные отчёта: платежи периода, счётчики с расходом, итоги.
    * Три getAll вместо N запросов — иначе отчёт за год читался бы секундами.
@@ -230,9 +296,15 @@
       window.DB.getAll('meters'),
       window.DB.getAll('meter_readings')
     ]).then(function (results) {
-      var payments = (results[0] || []).filter(function (p) {
-        return p.date && p.date >= range.start && p.date <= range.end;
-      }).sort(function (a, b) {
+      var allPayments = results[0] || [];
+      var allMeters = results[1] || [];
+      if (window.Properties && window.Properties.filter) {
+        allPayments = window.Properties.filter(allPayments);
+        allMeters = window.Properties.filter(allMeters);
+      }
+      // 7734310: повторяющиеся платежи раскладываем по периодам отчёта —
+      // каждый месяц/квартал/год отдельной строкой со своим статусом.
+      var payments = expandRecurringPayments(allPayments, range).sort(function (a, b) {
         return a.date < b.date ? -1 : (a.date > b.date ? 1 : 0);
       });
 
@@ -248,7 +320,7 @@
         });
       });
 
-      var meters = (results[1] || []).map(function (m) {
+      var meters = allMeters.map(function (m) {
         var list = readingsByMeter[String(m.id)] || [];
         var current = list.length ? list[list.length - 1] : null;
         var previous = list.length > 1 ? list[list.length - 2] : null;
@@ -736,17 +808,44 @@
         var blob = doc.output('blob');
         if (blob && window.URL && URL.createObjectURL) {
           var url = URL.createObjectURL(blob);
-          var a = document.createElement('a');
-          a.href = url;
-          a.download = fileName;
-          a.style.display = 'none';
-          document.body.appendChild(a);
-          a.click();
-          setTimeout(function () {
-            if (a.parentNode) { a.parentNode.removeChild(a); }
-            URL.revokeObjectURL(url);
-          }, 2000);
-          resolve(fileName);
+
+          function anchorDownload() {
+            var a = document.createElement('a');
+            a.href = url;
+            a.download = fileName;
+            a.style.display = 'none';
+            document.body.appendChild(a);
+            a.click();
+            setTimeout(function () {
+              if (a.parentNode) { a.parentNode.removeChild(a); }
+              URL.revokeObjectURL(url);
+            }, 2000);
+            resolve(fileName);
+          }
+
+          // 7733573: внутри VK скачиваем через нативный мост — обычная
+          // blob-ссылка в мобильном клиенте молча ничего не сохраняла.
+          if (window.VK && typeof window.VK.isVK === 'function' && window.VK.isVK() &&
+              typeof window.VK.downloadFileResult === 'function') {
+            window.VK.downloadFileResult(url, fileName).then(function (res) {
+              if (res && res.ok) {
+                setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
+                resolve(fileName);
+                return;
+              }
+              if (res && res.cancelled) {
+                URL.revokeObjectURL(url);
+                var cancelErr = new Error('Скачивание отменено');
+                cancelErr.cancelled = true;
+                reject(cancelErr);
+                return;
+              }
+              anchorDownload();
+            });
+            return;
+          }
+
+          anchorDownload();
           return;
         }
       } catch (err) {
@@ -1114,13 +1213,11 @@
         console.info('[PdfExporter] Стили печати не загрузились:', err && err.message || err);
       })
       .then(function () {
-        // Печать откладываем на кадр: браузер успевает применить stylesheet
-        // и измерить layout, иначе @page и page-break-inside игнорируются
+        // 7734309: открываем предпросмотр и НЕ запускаем печать автоматически —
+        // пользователь сначала проверяет документ, затем нажимает
+        // «Печать / Сохранить PDF». Ждём кадр, чтобы стили применились.
         return new Promise(function (resolve) {
-          requestAnimationFrame(function () {
-            runPrint();
-            resolve();
-          });
+          requestAnimationFrame(function () { resolve(); });
         });
       });
   }

@@ -98,12 +98,13 @@
    * @param {string} [attr] — имя data-атрибута модуля (у списков они разные)
    * @returns {string}
    */
-  function scopeChips(attr) {
+  function scopeChips(attr, opts) {
     if (!inFamily()) { return ''; }
 
     var name = attr || 'data-scope-filter';
+    var allLabel = (opts && opts.allLabel) || 'Все';
     var chips = [
-      { value: ALL, label: 'Все' },
+      { value: ALL, label: allLabel },
       { value: ONLY_FAMILY, label: '👥 Семейные' },
       { value: ONLY_PERSONAL, label: '🔒 Личные' }
     ];

@@ -355,6 +355,12 @@
       var prev = new Date(today.getFullYear(), today.getMonth() - 1, 1);
       var lastMonth = prev.getFullYear() + '-' + String(prev.getMonth() + 1).padStart(2, '0');
       for (var m = 0; m < meters.length; m++) {
+        // 7734375: счётчики в «чел.» (вывоз мусора) считаются по количеству
+        // проживающих — ежемесячно повторно вводить то же значение не нужно.
+        if ((window.Meters && window.Meters.isFlatRateMeter && window.Meters.isFlatRateMeter(meters[m])) ||
+            meters[m].type === 'garbage') {
+          continue;
+        }
         var mk = meters[m].id;
         var has = false;
         var had = false;
@@ -540,6 +546,14 @@
     }
 
     tasks.then(function (all) {
+      if (window.Properties && window.Properties.filter) {
+        all = window.Properties.filter(all || []);
+      }
+      if (window.FamilyUI && window.FamilyUI.applyScopeFilter) {
+        all = window.FamilyUI.applyScopeFilter((all || []).filter(function (t) {
+          return !window.FamilyUI.isHidden(t);
+        }));
+      }
       var today = new Date();
       var isoToday = today.getFullYear() + '-' +
         String(today.getMonth() + 1).padStart(2, '0') + '-' +
@@ -1013,9 +1027,9 @@
       navButtons = document.querySelectorAll('.nav-bottom__item');
     }
 
-    // Раздел резервных копий открывается из шапки главной —
+    // Разделы «Настройки» и «Статистика» открываются из шапки главной —
     // активным оставляем «Главную», нижняя навигация остаётся из 5 пунктов.
-    var navSection = (activeSection === 'backup') ? 'home' : activeSection;
+    var navSection = (activeSection === 'backup' || activeSection === 'stats') ? 'home' : activeSection;
 
     for (var i = 0; i < navButtons.length; i++) {
       var btn = navButtons[i];

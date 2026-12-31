@@ -345,20 +345,24 @@
 
         // Баг 7731942: в мобильном VK обычная ссылка blob: не скачивалась,
         // хотя статус «Скачано» уже показывался. Используем нативный мост.
-        if (window.VK && typeof window.VK.downloadFile === 'function' &&
-            typeof window.VK.isVK === 'function' && window.VK.isVK()) {
+        if (window.VK && typeof window.VK.isVK === 'function' && window.VK.isVK() &&
+            typeof window.VK.downloadFileResult === 'function') {
           var dataUrl = null;
           try {
             dataUrl = 'data:application/json;base64,' +
               btoa(unescape(encodeURIComponent(json)));
           } catch (e) { dataUrl = null; }
 
-          window.VK.downloadFile(url, filename).then(function (ok) {
-            if (ok) { revokeLater(); resolve(filename); return; }
-            if (!dataUrl) { anchorFallback(); return; }
-            window.VK.downloadFile(dataUrl, filename).then(function (ok2) {
-              if (ok2) { revokeLater(); resolve(filename); }
-              else { anchorFallback(); }
+          window.VK.downloadFileResult(url, filename).then(function (res) {
+            if (res && res.ok) { revokeLater(); resolve(filename); return; }
+            // 7733578/7733738: отмена пользователем — без повторного окна
+            // и без ложного сообщения «Скачано».
+            if (res && res.cancelled) { revokeLater(); resolve({ cancelled: true }); return; }
+            if (!dataUrl || (res && res.unavailable)) { anchorFallback(); return; }
+            window.VK.downloadFileResult(dataUrl, filename).then(function (res2) {
+              if (res2 && res2.ok) { revokeLater(); resolve(filename); }
+              else if (res2 && res2.cancelled) { revokeLater(); resolve({ cancelled: true }); }
+              else { revokeLater(); resolve(null); }
             });
           });
           return;
@@ -2206,10 +2210,17 @@
    */
   function remindLabel(res) {
     var n = res.items ? res.items.length : 0;
-    var rest = res.left > 0 ? ' Ещё ' + res.left + ' ' + plural(res.left, 'срок', 'срока', 'сроков') + ' — при следующей проверке.' : '';
-    if (res.reason === 'permission') { return 'Показано напоминание в приложении: ' + n + ' ' + plural(n, 'срок', 'срока', 'сроков') + '.' + rest; }
-    if (res.reason === 'notification-blocked') { return 'Уведомления не прошли — показываем внутри приложения.' + rest; }
-    return 'Уведомлений отправлено: ' + res.shown + ' из ' + n + '.' + rest;
+    var rest = res.left > 0
+      ? ' Ещё ' + res.left + ' ' + plural(res.left, 'срок', 'срока', 'сроков') +
+        ' не поместилось в уведомление — они появятся при следующей проверке.'
+      : '';
+    if (res.reason === 'permission') {
+      return 'Показано уведомление в приложении о наступивших сроках: ' + n + '.' + rest;
+    }
+    if (res.reason === 'notification-blocked') {
+      return 'Уведомление не удалось показать в браузере — оно выведено внутри приложения.' + rest;
+    }
+    return 'Отправлено уведомлений: ' + res.shown + ' из ' + n + ' наступивших сроков.' + rest;
   }
 
   /* ---------- Обработчики ---------- */
@@ -2229,7 +2240,9 @@
     exportData().then(function (dump) {
       return downloadDump(dump);
     }).then(function (filename) {
-      if (filename) {
+      if (filename && filename.cancelled) {
+        showStatus(el, 'export', 'Скачивание отменено.', 'info');
+      } else if (typeof filename === 'string' && filename) {
         showStatus(el, 'export', 'Скачано: ' + filename, 'ok');
       } else {
         showStatus(el, 'export', 'Не удалось запустить скачивание.', 'error');
@@ -2841,8 +2854,19 @@
     if (!isPro()) { denyPro(el, 'family'); return; }
     if (!window.Family) return;
 
+    // 7733770: без выбранного общего файла не показываем ложный успех
+    if (window.Family.hasTransport && !window.Family.hasTransport()) {
+      showStatus(el, 'family',
+        'Общий файл ещё не выбран. Нажмите «Сменить общий файл» и выберите его в облачной папке.', 'error');
+      return;
+    }
+
     showStatus(el, 'family', 'Синхронизация...', 'info');
-    window.Family.syncNow({ silent: false }).then(function () {
+    window.Family.syncNow({ silent: false }).then(function (res) {
+      if (res && res.ok === false) {
+        showStatus(el, 'family', (res && res.message) || 'Синхронизация не выполнена.', 'error');
+        return;
+      }
       render();
       showStatus(el, 'family', 'Синхронизация завершена.', 'ok');
     }).catch(function (err) {
@@ -2855,6 +2879,32 @@
     if (!el) return;
     if (!isPro()) { denyPro(el, 'family'); return; }
     if (!window.Family) return;
+
+    // 7734290: внутри VK не открываем локальный диск — облако ВКонтакте
+    if (window.Family.vkCloudAvailable && window.Family.vkCloudAvailable()) {
+      window.Family.forgetFamilyFile();
+      openModal(
+        '<h2 class="modal-content__title">Облачный общий файл</h2>' +
+        '<p class="modal-content__text">Внутри ВКонтакте общий файл семьи хранится в облаке ВКонтакте ' +
+          'и синхронизируется автоматически — выбирать файл на устройстве не нужно.</p>' +
+        '<div class="flex gap-3 mt-4">' +
+          '<button type="button" class="btn btn--primary" style="flex:1" data-family-cloud="sync">Синхронизировать</button>' +
+          '<button type="button" class="btn btn--secondary" style="flex:1" data-family-cloud="close">Закрыть</button>' +
+        '</div>',
+        function (card, close) {
+          var syncBtn = card.querySelector('[data-family-cloud="sync"]');
+          if (syncBtn) {
+            syncBtn.addEventListener('click', function () {
+              close();
+              handleFamilySync();
+            });
+          }
+          var closeBtn = card.querySelector('[data-family-cloud="close"]');
+          if (closeBtn) { closeBtn.addEventListener('click', close); }
+        }
+      );
+      return;
+    }
 
     window.Family.obtainFamilyFile(true).then(function (handle) {
       if (handle) {
@@ -2878,11 +2928,93 @@
       '</div>';
   }
 
+  /* 7733818: администратор с участниками сначала передаёт права, затем выходит */
+  function buildFamilyTransferLeaveCard(members) {
+    var others = (members || []).filter(function (m) { return !m.isMe && m.userId; });
+    var options = others.map(function (m) {
+      return '<option value="' + esc(m.userId) + '">' + esc(m.name || 'Участник') + '</option>';
+    }).join('');
+    return '<h2 class="modal-content__title">Передать управление и выйти</h2>' +
+      '<p class="modal-content__text">Вы администратор семьи. Чтобы выйти, передайте права ' +
+        'управления одному из участников — после этого вы сможете покинуть семью.</p>' +
+      '<div class="form-group" style="margin:var(--space-3) 0;">' +
+        '<label class="form-label" for="family-transfer-select">Новый администратор</label>' +
+        '<select class="form-select input" id="family-transfer-select" data-family-transfer="select">' + options + '</select>' +
+      '</div>' +
+      '<div class="flex gap-3 mt-4">' +
+        '<button type="button" class="btn btn--secondary" style="flex:1" data-family-confirm="cancel">Отмена</button>' +
+        '<button type="button" class="btn btn--primary" style="flex:1" data-family-confirm="transfer-leave">Передать и выйти</button>' +
+      '</div>';
+  }
+
+  function doFamilyLeave(el) {
+    var leaveBtn = el && el.querySelector ? el.querySelector('[data-family-confirm="leave"]') : null;
+    if (leaveBtn) { leaveBtn.disabled = true; }
+    return window.Family.leave().then(function (res) {
+      if (res.ok) {
+        pendingStatus = { key: 'family', msg: res.message, level: 'ok' };
+        render();
+      } else {
+        var cur = getAppEl();
+        if (cur) { showStatus(cur, 'family', res.message, 'error'); }
+      }
+    });
+  }
+
   function handleFamilyLeave() {
     var el = getAppEl();
     if (!el) return;
     if (!isPro()) { denyPro(el, 'family'); return; }
     if (!window.Family) return;
+
+    var rows = window.Family.memberRows ? window.Family.memberRows() : [];
+    var isAdmin = window.Family.isAdmin && window.Family.isAdmin();
+    if (isAdmin && rows.length > 1) {
+      openModal(buildFamilyTransferLeaveCard(rows), function (card, close) {
+        var cancelBtn = card.querySelector('[data-family-confirm="cancel"]');
+        if (cancelBtn) { cancelBtn.addEventListener('click', close); }
+        var btn = card.querySelector('[data-family-confirm="transfer-leave"]');
+        if (!btn) return;
+        btn.addEventListener('click', function () {
+          var select = card.querySelector('[data-family-transfer="select"]');
+          var targetId = select ? select.value : '';
+          if (!targetId) {
+            var cur = getAppEl();
+            if (cur) { showStatus(cur, 'family', 'Выберите участника для передачи прав.', 'error'); }
+            return;
+          }
+          btn.disabled = true;
+          window.Family.transferAdmin(targetId).then(function (res) {
+            if (!res || !res.ok) {
+              btn.disabled = false;
+              var cur2 = getAppEl();
+              if (cur2) { showStatus(cur2, 'family', (res && res.message) || 'Не удалось передать права.', 'error'); }
+              return;
+            }
+            close();
+            window.Family.leave().then(function (leaveRes) {
+              if (leaveRes.ok) {
+                pendingStatus = {
+                  key: 'family',
+                  msg: (res.message ? res.message + ' ' : '') + leaveRes.message,
+                  level: 'ok'
+                };
+                render();
+              } else {
+                var cur3 = getAppEl();
+                if (cur3) {
+                  pendingStatus = { key: 'family', msg: res.message, level: 'ok' };
+                  render();
+                  var cur4 = getAppEl();
+                  if (cur4) { showStatus(cur4, 'family', leaveRes.message, 'error'); }
+                }
+              }
+            });
+          });
+        });
+      });
+      return;
+    }
 
     var famName = window.Family.activeName ? window.Family.activeName() : '';
     openModal(buildFamilyLeaveConfirmCard(famName), function (card, close) {
@@ -2991,9 +3123,14 @@
     window.PdfExporter.downloadReportForPeriod(period)
       .then(function (res) {
         showStatus(el, 'pdf', 'Отчёт сохранён: ' + res.fileName + ' (' +
-          res.report.payments.length + ' платежей)', 'ok');
+          res.report.payments.length + ' ' +
+          plural(res.report.payments.length, 'платёж', 'платежа', 'платежей') + ')', 'ok');
       })
       .catch(function (err) {
+        if (err && err.cancelled) {
+          showStatus(el, 'pdf', 'Скачивание отменено.', 'info');
+          return;
+        }
         console.info('[Backup] PDF не создан:', err && err.message || err);
         // pdf-движок мог не скачаться (офлайн, лимит кэша) — предлагаем печать
         showStatus(el, 'pdf', 'Не удалось создать PDF: ' + err.message +
