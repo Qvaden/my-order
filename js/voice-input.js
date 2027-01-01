@@ -118,14 +118,10 @@
             }
           } catch (e) {}
 
-          // Если распознано четко — через секунду автоматически сохраняем
-          setTimeout(function () {
-            var box = targetInput.closest('[data-quick-box]');
-            var saveBtn = box ? box.querySelector('[data-quick-btn]') : null;
-            if (saveBtn && targetInput.value.trim() === text) {
-              saveBtn.click();
-            }
-          }, 800);
+          // 7735141: не сохраняем автоматически — распознанный текст остаётся
+          // в поле и в предпросмотре, пока пользователь не проверит его
+          // и сам не нажмёт «Добавить» (или Enter).
+          notifyUser('Распознано: проверьте текст и нажмите «Добавить».', 'info');
         }
       };
 

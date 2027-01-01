@@ -324,8 +324,11 @@
         ? window.ValuePack.calcMeterBillsDue(meters, readings, payments)
         : { count: 0, totalRub: 0 };
       var meterDueCount = meterDue.count || 0;
-      pendingCount += meterDueCount;
-      pendingSum += Math.round((meterDue.totalRub || 0) * 100);
+      // 7735124: «Ожидает оплаты» на главной = только реальные платежи
+      // со статусом pending, чтобы переход в «Платежи» с фильтром pending
+      // показывал ровно те же записи. Начисления по счётчикам учитываются
+      // отдельно (в прогрессе месяца) и не раздувают счётчик платежей.
+      var meterDueRub = meterDue.totalRub || 0;
 
       /* Дела на сегодня (невыполненные). Баг 7732931: только срок ровно
          на сегодня, без вчерашних просроченных — как в фильтре «Сегодня». */
@@ -386,6 +389,16 @@
             if (r.submitted === true) { passed = true; }
           }
           if (ym === lastMonth || ym > thisMonth) { had = true; }
+          // В начале месяца «прошлый месяц» и 40 дней назад могут не совпасть
+          // (например, 1 января и показание от 22 ноября). Свежее показание
+          // в пределах 45 дней не считаем давно просроченным.
+          if (!had && r.date) {
+            var rTs = new Date(r.date + 'T00:00:00').getTime();
+            var tTs = new Date(isoToday + 'T00:00:00').getTime();
+            if (!isNaN(rTs) && rTs <= tTs && (tTs - rTs) <= 45 * 86400000) {
+              had = true;
+            }
+          }
         }
         if (has) {
           // Баг 7732920: бейдж «Передать показания» гаснет по факту
@@ -404,6 +417,8 @@
         todayCount: todayCount,
         pendingCount: pendingCount,
         meterDueCount: meterDueCount,
+        meterDueMoney: window.Payments && window.Payments.formatMoney
+          ? window.Payments.formatMoney(Math.round(meterDueRub * 100)) : '—',
         pendingMoney: money,
         expiringCount: expiringCount,
         needReading: needReading,
@@ -439,7 +454,7 @@
     if (bentoWrap) {
       var totalItems = (s.paymentsTotal || 0) + (s.tasksTotal || 0) + (s.meterDueCount || 0);
       var isBrandNew = totalItems === 0 && (s.metersTotal || 0) === 0 && (s.docsTotal || 0) === 0;
-      var pendingItems = (s.pendingCount || 0) + (s.todayCount || 0);
+      var pendingItems = (s.pendingCount || 0) + (s.todayCount || 0) + (s.meterDueCount || 0);
       var doneItems = Math.max(0, totalItems - pendingItems);
       var pct = isBrandNew ? 0 : (totalItems > 0 ? Math.round((doneItems / totalItems) * 100) : 100);
       var C = 188.5; // 2 * PI * 30
@@ -459,7 +474,12 @@
                     (s.needReading > 0
                       ? ('передать ' + s.needReading + ' ' + plural(s.needReading, 'показание', 'показания', 'показаний'))
                       : 'показания за месяц внесены'))
-                : 'Остались только плановые дела'));
+                : ((s.meterDueCount || 0) > 0
+                    ? ('Начислено по счётчикам: ' + s.meterDueMoney + ' · ' +
+                        (s.needReading > 0
+                          ? ('передать ' + s.needReading + ' ' + plural(s.needReading, 'показание', 'показания', 'показаний'))
+                          : 'показания за месяц внесены'))
+                    : 'Остались только плановые дела')));
 
       var isPro = Boolean(window.ProManager && window.ProManager.isPro && window.ProManager.isPro());
 
@@ -529,8 +549,8 @@
       },
       {
         key: 'meters', cls: 'home-summary--meters',
-        label: 'Передано показаний', value: s.passedReading || 0, unit: 'шт.',
-        hint: 'За этот месяц'
+        label: 'Показания к передаче', value: s.needReading || 0, unit: 'шт.',
+        hint: (s.needReading || 0) > 0 ? 'За этот месяц' : 'Показания переданы'
       }
     ];
 
@@ -813,6 +833,7 @@
       window.__homeDocFilter = 'expiring';
       navigate('documents');
     } else if (key === 'meters') {
+      window.__homeMeterFilter = 'due';
       navigate('meters');
     }
   }
@@ -834,6 +855,9 @@
     } else if (sectionName === 'documents' && window.__homeDocFilter) {
       selector = '[data-doc-filter="' + window.__homeDocFilter + '"]';
       window.__homeDocFilter = null;
+    } else if (sectionName === 'meters' && window.__homeMeterFilter) {
+      selector = '[data-meter-filter="' + window.__homeMeterFilter + '"]';
+      window.__homeMeterFilter = null;
     }
 
     if (!selector || !appEl) { return; }

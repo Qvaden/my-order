@@ -99,6 +99,41 @@
   /** @type {boolean} Привязаны ли делегаты */
   var listenersBound = false;
 
+  /** 7735126: фильтр счётчиков по передаче показаний: all | submitted | not_submitted | due */
+  var activeTransferFilter = 'all';
+
+  /** YYYY-MM текущего и предыдущего месяца */
+  function monthYm(d) {
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+  }
+
+  /**
+   * 7735129 / 7735130: статус передачи показаний счётчика.
+   * Зелёный бейдж допустим только если последнее показание отмечено
+   * переданным и переданное показание есть в текущем или прошлом месяце.
+   * @param {Object} meter
+   * @param {Array<Object>} readingsDesc
+   * @returns {{hasReadings: boolean, lastSubmitted: boolean, hasRecentSubmitted: boolean, ok: boolean}}
+   */
+  function meterSubmissionStatus(meter, readingsDesc) {
+    var readings = readingsDesc || [];
+    var now = new Date();
+    var nowYm = monthYm(now);
+    var prevYm = monthYm(new Date(now.getFullYear(), now.getMonth() - 1, 1));
+    var last = readings.length ? readings[0] : null;
+    var lastSubmitted = Boolean(last && last.submitted === true);
+    var hasRecentSubmitted = readings.some(function (r) {
+      var ym = String(r && r.date || '').slice(0, 7);
+      return Boolean(r && r.submitted === true && (ym === nowYm || ym === prevYm));
+    });
+    return {
+      hasReadings: readings.length > 0,
+      lastSubmitted: lastSubmitted,
+      hasRecentSubmitted: hasRecentSubmitted,
+      ok: lastSubmitted && hasRecentSubmitted
+    };
+  }
+
   /** @returns {HTMLElement} Контейнер разделов */
   function appEl() {
     return document.getElementById('app');
@@ -519,6 +554,13 @@
       ? window.ValuePack.calcMeterBillsDue(meters, allReadings, allPayments)
       : { items: [] };
     var isUnpaid = dueInfo.items.some(function (it) { return it.meterId === meter.id; });
+    var submission = meterSubmissionStatus(meter, readings);
+    // 7735129/7735130: нет свежей передачи показаний — красный бейдж, не зелёный
+    function badgeClass(extraWarn) {
+      if (last && !submission.ok) { return 'consumption-badge--danger'; }
+      if (extraWarn || (last && !submission.lastSubmitted)) { return 'consumption-badge--warn'; }
+      return 'consumption-badge--ok';
+    }
     var consumptionHtml = '';
     var deltaForTariff = 0;
     if (isFlatRateMeter(meter)) {
@@ -529,7 +571,7 @@
           ? Number(window.ValuePack.calcConsumptionRub(meter, persons)).toFixed(2).replace('.', ',')
           : '';
         consumptionHtml =
-          '<span class="consumption-badge ' + (isUnpaid ? 'consumption-badge--warn' : 'consumption-badge--ok') + '">' +
+          '<span class="consumption-badge ' + badgeClass(isUnpaid) + '">' +
             '<span>' + formatReading(persons, unit) + ' в месяц' +
               (flatCost ? '\u00A0·\u00A0<strong>' + flatCost + '\u00A0\u20BD</strong>' : '') +
             '</span>' +
@@ -544,7 +586,7 @@
         ? '\u00A0·\u00A0<strong>' + Number(window.ValuePack.calcConsumptionRub(meter, deltaForTariff)).toFixed(2).replace('.', ',') + '\u00A0\u20BD</strong>'
         : '';
       consumptionHtml =
-        '<span class="consumption-badge ' + ((anomalous || isUnpaid) ? 'consumption-badge--warn' : 'consumption-badge--ok') + '">' +
+        '<span class="consumption-badge ' + badgeClass(anomalous || isUnpaid) + '">' +
           '<span>' + formatConsumption(cons, unit) + ' за период' + costBadge + '</span>' +
         '</span>';
     } else if (last && typeof meter.initialValue === 'number') {
@@ -556,7 +598,7 @@
           ? '\u00A0·\u00A0<strong>' + Number(window.ValuePack.calcConsumptionRub(meter, deltaForTariff)).toFixed(2).replace('.', ',') + '\u00A0\u20BD</strong>'
           : '';
         consumptionHtml =
-          '<span class="consumption-badge ' + (isUnpaid ? 'consumption-badge--warn' : 'consumption-badge--ok') + '">' +
+          '<span class="consumption-badge ' + badgeClass(isUnpaid) + '">' +
             '<span>' + formatConsumption(cons0, unit) + ' с начала учёта' + costBadge0 + '</span>' +
           '</span>';
       }
@@ -600,6 +642,32 @@
     '</article>';
   }
 
+  /** 7735126: чипы фильтра по статусу передачи показаний */
+  function transferFiltersHtml() {
+    var defs = [
+      { value: 'all',           label: 'Все' },
+      { value: 'submitted',     label: 'Переданные' },
+      { value: 'not_submitted', label: 'Непереданные' },
+      { value: 'due',           label: 'Требуют передачи' }
+    ];
+    var chips = defs.map(function (f) {
+      var active = activeTransferFilter === f.value;
+      return '<button type="button" class="chip' + (active ? ' chip--active' : '') + '" ' +
+        'data-meter-filter="' + f.value + '" aria-pressed="' + active + '">' + f.label + '</button>';
+    }).join('');
+    return '<div class="filter-row meter-filter-row" style="margin-bottom:var(--space-3);">' + chips + '</div>';
+  }
+
+  /** Соответствует ли счётчик выбранному фильтру передачи */
+  function meterMatchesTransferFilter(meter) {
+    if (activeTransferFilter === 'all') { return true; }
+    var st = meterSubmissionStatus(meter, readingsOf(meter.id));
+    if (activeTransferFilter === 'submitted') { return st.lastSubmitted; }
+    if (activeTransferFilter === 'not_submitted') { return !st.lastSubmitted; }
+    if (activeTransferFilter === 'due') { return !st.hasRecentSubmitted; }
+    return true;
+  }
+
   /** Разрисовывает список счётчиков */
   function paint() {
     var el = appEl();
@@ -609,17 +677,24 @@
       ? window.Properties.filter(meters)
       : meters;
 
-    var visibleMeters = scopedMeters.filter(function (m) {
+    var allVisibleMeters = scopedMeters.filter(function (m) {
       return !(window.FamilyUI && window.FamilyUI.isHidden(m));
     });
+    var visibleMeters = allVisibleMeters.filter(meterMatchesTransferFilter);
 
-    var toolbarHtml = (visibleMeters.length > 0 && window.ValuePack && window.ValuePack.renderMetersToolbarHtml)
-      ? window.ValuePack.renderMetersToolbarHtml(visibleMeters, allReadings)
+    var toolbarHtml = (allVisibleMeters.length > 0 && window.ValuePack && window.ValuePack.renderMetersToolbarHtml)
+      ? window.ValuePack.renderMetersToolbarHtml(allVisibleMeters, allReadings)
       : '';
 
-    var body = visibleMeters.length === 0
+    var listHtml = visibleMeters.length > 0
+      ? '<div class="flex flex-col gap-3">' + visibleMeters.map(meterCardHtml).join('') + '</div>'
+      : '<section class="empty-state"><h2 class="empty-state__title">Ничего не найдено</h2>' +
+          '<p class="empty-state__text">В этом фильтре счётчиков нет.</p>' +
+          '<button type="button" class="btn btn--secondary" data-meter-filter="all">Показать все</button></section>';
+
+    var body = allVisibleMeters.length === 0
       ? emptyHtml()
-      : toolbarHtml + '<div class="flex flex-col gap-3">' + visibleMeters.map(meterCardHtml).join('') + '</div>';
+      : toolbarHtml + transferFiltersHtml() + listHtml;
 
     el.innerHTML = '' +
       '<div class="header-actions">' +
@@ -664,6 +739,7 @@
     allReadings = [];
     allPayments = [];
     loading = false;
+    activeTransferFilter = 'all';
   }
 
   /* ================================================================
@@ -1480,6 +1556,12 @@
   /** Единый обработчик кликов по #app */
   function onAppClick(e) {
     if (window.App && window.App.getCurrentRoute && window.App.getCurrentRoute() !== 'meters') { return; }
+    var meterFilterBtn = e.target.closest('[data-meter-filter]');
+    if (meterFilterBtn) {
+      activeTransferFilter = meterFilterBtn.getAttribute('data-meter-filter') || 'all';
+      paint();
+      return;
+    }
     var actionEl = e.target.closest('[data-action]');
 
     if (actionEl) {

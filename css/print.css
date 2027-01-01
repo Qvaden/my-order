@@ -163,6 +163,9 @@ body.printing-mode .nav-bottom {
   margin-bottom: 12px;
 }
 
+.receipt-print__table {
+  table-layout: fixed;
+}
 .receipt-print__table th,
 .receipt-print__table td {
   border: 1px solid #000000;
@@ -170,6 +173,8 @@ body.printing-mode .nav-bottom {
   font-size: 10pt;
   text-align: left;
   vertical-align: top;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .receipt-print__table th {
@@ -182,20 +187,38 @@ body.printing-mode .nav-bottom {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 6px 12px;
   border: 2px solid #000000;
   padding: 10px 12px;
   margin-bottom: 14px;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
 }
 
 .receipt-print__sum span {
   font-size: 10pt;
   letter-spacing: 0.08em;
+  flex-shrink: 0;
 }
 
+/* 7735107: длинная сумма (9–10 цифр) не выходит за блок */
 .receipt-print__sum strong {
   font-size: 16pt;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-width: 100%;
+  min-width: 0;
+  line-height: 1.15;
+  text-align: right;
+}
+
+@media (max-width: 480px) {
+  .receipt-print__sum strong {
+    font-size: 13pt;
+  }
 }
 
 .receipt-print__body {

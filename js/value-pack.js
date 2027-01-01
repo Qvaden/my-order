@@ -847,6 +847,7 @@
     }
     var receiptPhoto = item.receiptPhoto && /^data:image\//.test(String(item.receiptPhoto))
       ? String(item.receiptPhoto).slice(0, 1500000) : '';
+    var removeReceiptPhoto = item.removeReceiptPhoto === true;
 
     var list = getWarranties();
     var existing = null;
@@ -866,7 +867,7 @@
       priceRub: Math.round(priceRub * 100) / 100,
       storageLocation: storageLocation,
       receiptUrl: receiptUrl,
-      receiptPhoto: receiptPhoto || (existing && existing.receiptPhoto) || '',
+      receiptPhoto: removeReceiptPhoto ? '' : (receiptPhoto || (existing && existing.receiptPhoto) || ''),
       createdAt: existing ? existing.createdAt : new Date().toISOString()
     };
 
@@ -930,14 +931,19 @@
     });
   }
 
-  function renderWarrantiesSectionHtml(docFilter) {
+  function renderWarrantiesSectionHtml(docFilter, searchQuery) {
     if (!isPro()) { return ''; }
 
     var list = getWarranties();
     var totalValueRub = 0;
     var activeCount = 0;
+    var query = String(searchQuery || '').trim().toLowerCase();
 
     var visibleList = list.filter(function (w) {
+      // 7735317: поиск по подстроке названия покупки/техники
+      if (query && String(w && w.title || '').toLowerCase().indexOf(query) === -1) {
+        return false;
+      }
       if (!docFilter || docFilter === 'all') { return true; }
       var days = getWarrantyDaysLeft(w.expiryDate);
       var daysToPurchase = getWarrantyDaysLeft(w.purchaseDate);
@@ -992,9 +998,11 @@
                 ? '<a class="backup-link" href="' + esc(w.receiptUrl) + '" target="_blank" rel="noopener noreferrer">Электронный чек</a>'
                 : '') +
               (w.receiptPhoto
-                ? '<a href="' + esc(w.receiptPhoto) + '" target="_blank" rel="noopener noreferrer">' +
+                ? '<button type="button" class="warranty-photo-thumb" data-warranty-action="view-photo" data-id="' + w.id + '" ' +
+                    'aria-label="Открыть фото чека" title="Открыть фото" ' +
+                    'style="background:none;border:none;padding:0;cursor:pointer;line-height:0;">' +
                     '<img src="' + esc(w.receiptPhoto) + '" alt="Фото чека" style="max-height:56px;border-radius:8px;border:1px solid var(--color-border);">' +
-                  '</a>'
+                  '</button>'
                 : '') +
             '</div>'
           : '') +
@@ -1086,9 +1094,13 @@
         '<div class="form-group">' +
           '<label class="form-label" for="w-photo">Фото чека</label>' +
           '<input class="form-input" id="w-photo" name="receiptPhoto" type="file" accept="image/*">' +
-          (editing && editing.receiptPhoto
-            ? '<div style="margin-top:6px;"><img src="' + esc(editing.receiptPhoto) + '" alt="Фото чека" style="max-height:64px;border-radius:8px;"></div>'
-            : '') +
+          '<div id="w-photo-preview" class="warranty-photo-preview" style="margin-top:6px;display:' +
+            (editing && editing.receiptPhoto ? 'flex' : 'none') + ';align-items:center;gap:8px;position:relative;">' +
+            '<img id="w-photo-img" src="' + esc(editing && editing.receiptPhoto ? editing.receiptPhoto : '') + '" alt="Фото чека" ' +
+              'style="max-height:80px;border-radius:8px;border:1px solid var(--color-border);">' +
+            '<button type="button" id="w-photo-remove" class="btn btn--ghost btn--sm" data-w-photo-remove ' +
+              'aria-label="Удалить фото" title="Удалить фото">✕ Удалить фото</button>' +
+          '</div>' +
         '</div>' +
         '<div class="form-error" id="w-save-err" role="alert"></div>' +
         '<div class="flex gap-3 mt-4">' +
@@ -1099,8 +1111,34 @@
 
     openModal(html, function (card, close) {
       card.querySelector('[data-warranty-cancel]').addEventListener('click', close);
-      var photoData = '';
+      var photoData = editing && editing.receiptPhoto ? String(editing.receiptPhoto) : '';
+      var photoRemoved = false;
+      var photoPreview = card.querySelector('#w-photo-preview');
+      var photoImg = card.querySelector('#w-photo-img');
       var photoInput = card.querySelector('[name="receiptPhoto"]');
+
+      function showPhotoPreview(dataUrl) {
+        if (!photoPreview || !photoImg) { return; }
+        if (dataUrl) {
+          photoImg.src = dataUrl;
+          photoPreview.style.display = 'flex';
+        } else {
+          photoImg.removeAttribute('src');
+          photoPreview.style.display = 'none';
+        }
+      }
+
+      // 7735602: удаление ранее загруженного или выбранного фото
+      var photoRemoveBtn = card.querySelector('[data-w-photo-remove]');
+      if (photoRemoveBtn) {
+        photoRemoveBtn.addEventListener('click', function () {
+          photoData = '';
+          photoRemoved = true;
+          if (photoInput) { photoInput.value = ''; }
+          showPhotoPreview('');
+        });
+      }
+
       if (photoInput) {
         photoInput.addEventListener('change', function () {
           var file = photoInput.files && photoInput.files[0];
@@ -1117,6 +1155,8 @@
                 canvas.height = Math.round((img.height || 1) * scale);
                 canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
                 photoData = canvas.toDataURL('image/jpeg', 0.72);
+                photoRemoved = false;
+                showPhotoPreview(photoData);
               } catch (err) { photoData = ''; }
             };
             img.onerror = function () { photoData = ''; };
@@ -1180,7 +1220,8 @@
           warrantyMonths: card.querySelector('[name="warrantyMonths"]').value,
           storageLocation: card.querySelector('[name="storageLocation"]').value,
           receiptUrl: card.querySelector('[name="receiptUrl"]') ? card.querySelector('[name="receiptUrl"]').value : '',
-          receiptPhoto: photoData
+          receiptPhoto: photoData,
+          removeReceiptPhoto: photoRemoved
         }, editing ? editing.id : undefined).then(function (res) {
           if (res.ok) {
             close();
@@ -1190,6 +1231,35 @@
           }
         });
       });
+    });
+  }
+
+  /**
+   * 7735596: просмотр фото чека в модальном окне (вместо открытия data:-ссылки
+   * в новой вкладке, которая блокируется в WebView VK).
+   * @param {number|string} id
+   */
+  function openWarrantyPhotoModal(id) {
+    var list = getWarranties();
+    var item = null;
+    for (var i = 0; i < list.length; i++) {
+      if (Number(list[i].id) === Number(id)) { item = list[i]; break; }
+    }
+    if (!item || !item.receiptPhoto) {
+      toast('Фото чека не найдено', 'error');
+      return;
+    }
+    var html = '<h2 class="modal-content__title">📷 Фото чека</h2>' +
+      '<p class="modal-content__text" style="margin-bottom:var(--space-2);">' + esc(item.title || '') + '</p>' +
+      '<div style="text-align:center;margin-bottom:var(--space-3);">' +
+        '<img src="' + esc(item.receiptPhoto) + '" alt="Фото чека" ' +
+          'style="max-width:100%;max-height:70vh;border-radius:var(--radius-md);border:1px solid var(--color-border);">' +
+      '</div>' +
+      '<button type="button" class="btn btn--secondary w-full" data-w-photo-close>Закрыть</button>';
+
+    openModal(html, function (card, close) {
+      var btn = card.querySelector('[data-w-photo-close]');
+      if (btn) { btn.addEventListener('click', close); }
     });
   }
 
@@ -1439,8 +1509,8 @@
       amountRub: rounded,
       date: new Date().toISOString()
     };
+    // 7735327: не обрезаем историю взносов — все пополнившие сохраняются
     goal.contributions.unshift(entry);
-    goal.contributions = goal.contributions.slice(0, 10);
 
     lsWriteJson(LS_SAVINGS, goal);
     return syncSettingToDb(SET_SAVINGS, goal).then(function () {
@@ -1463,7 +1533,7 @@
     var recentHtml = '';
     if (goal.contributions.length > 0) {
       recentHtml = '<div class="savings-goal-card__history">' +
-        goal.contributions.slice(0, 3).map(function (c) {
+        goal.contributions.map(function (c) {
           return '<span class="savings-contrib-chip">👤 ' + esc(c.memberName) + ': +' + formatRub(c.amountRub) + '</span>';
         }).join('') +
       '</div>';
@@ -1796,6 +1866,7 @@
     confirmRemoveWarranty: confirmRemoveWarranty,
     renderWarrantiesSectionHtml: renderWarrantiesSectionHtml,
     openAddWarrantyModal: openAddWarrantyModal,
+    openWarrantyPhotoModal: openWarrantyPhotoModal,
 
     // 5. Инспектор подписок (PRO)
     analyzeSubscriptions: analyzeSubscriptions,

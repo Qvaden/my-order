@@ -37,6 +37,176 @@
       String(d.getDate()).padStart(2, '0');
   }
 
+  /** Русские месяца (родительный и именительный падеж) → номер 1..12 */
+  var RU_MONTHS = {
+    'января': 1, 'январь': 1,
+    'февраля': 2, 'февраль': 2,
+    'марта': 3, 'март': 3,
+    'апреля': 4, 'апрель': 4,
+    'мая': 5, 'май': 5,
+    'июня': 6, 'июнь': 6,
+    'июля': 7, 'июль': 7,
+    'августа': 8, 'август': 8,
+    'сентября': 9, 'сентябрь': 9,
+    'октября': 10, 'октябрь': 10,
+    'ноября': 11, 'ноябрь': 11,
+    'декабря': 12, 'декабрь': 12
+  };
+
+  /** Базовые числительные дня (порядковые в родительном/винительном и количественные) */
+  var RU_DAY_UNITS = {
+    'первого': 1, 'первое': 1, 'первый': 1, 'одного': 1, 'один': 1,
+    'второго': 2, 'второе': 2, 'второй': 2, 'два': 2, 'две': 2,
+    'третьего': 3, 'третье': 3, 'третий': 3, 'три': 3,
+    'четвертого': 4, 'четвёртого': 4, 'четвертое': 4, 'четвёртое': 4, 'четвертый': 4, 'четвёртый': 4, 'четыре': 4,
+    'пятого': 5, 'пятое': 5, 'пятый': 5, 'пять': 5,
+    'шестого': 6, 'шестое': 6, 'шестой': 6, 'шесть': 6,
+    'седьмого': 7, 'седьмое': 7, 'седьмой': 7, 'семь': 7,
+    'восьмого': 8, 'восьмое': 8, 'восьмой': 8, 'восемь': 8,
+    'девятого': 9, 'девятое': 9, 'девятый': 9, 'девять': 9,
+    'десятого': 10, 'десятое': 10, 'десятый': 10, 'десять': 10,
+    'одиннадцатого': 11, 'одиннадцатое': 11, 'одиннадцать': 11,
+    'двенадцатого': 12, 'двенадцатое': 12, 'двенадцать': 12,
+    'тринадцатого': 13, 'тринадцатое': 13, 'тринадцать': 13,
+    'четырнадцатого': 14, 'четырнадцатое': 14, 'четырнадцать': 14,
+    'пятнадцатого': 15, 'пятнадцатое': 15, 'пятнадцать': 15,
+    'шестнадцатого': 16, 'шестнадцатое': 16, 'шестнадцать': 16,
+    'семнадцатого': 17, 'семнадцатое': 17, 'семнадцать': 17,
+    'восемнадцатого': 18, 'восемнадцатое': 18, 'восемнадцать': 18,
+    'девятнадцатого': 19, 'девятнадцатое': 19, 'девятнадцать': 19,
+    'двадцатого': 20, 'двадцатое': 20, 'двадцатый': 20, 'двадцать': 20,
+    'тридцатого': 30, 'тридцатое': 30, 'тридцатый': 30, 'тридцать': 30
+  };
+
+  var RU_TENS = {
+    'двадцать': 20,
+    'тридцать': 30,
+    'сорок': 40,
+    'пятьдесят': 50,
+    'шестьдесят': 60,
+    'семьдесят': 70,
+    'восемьдесят': 80,
+    'девяносто': 90
+  };
+
+  /** Разбирает словесный день месяца: «пятнадцатого», «двадцать седьмого» */
+  function parseRussianDay(phrase) {
+    var words = String(phrase || '').toLowerCase().trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) { return null; }
+    if (words.length === 1) {
+      if (/^\d{1,2}$/.test(words[0])) {
+        var n = Number(words[0]);
+        return (n >= 1 && n <= 31) ? n : null;
+      }
+      return RU_DAY_UNITS[words[0]] || null;
+    }
+    if (words.length === 2 && RU_TENS[words[0]] && RU_DAY_UNITS[words[1]]) {
+      var val = RU_TENS[words[0]] + RU_DAY_UNITS[words[1]];
+      return (val >= 1 && val <= 31) ? val : null;
+    }
+    return null;
+  }
+
+  /** Разбирает словесный год: «две тысячи двадцать седьмого года», «2027» */
+  function parseRussianYear(phrase) {
+    var cleaned = String(phrase || '').toLowerCase()
+      .replace(/[.,]/g, ' ')
+      .replace(/\s+/g, ' ').trim();
+    if (!cleaned) { return null; }
+    // «года/год/г» убираем как отдельные токены (кириллица и \b в JS не дружат)
+    var words = cleaned.split(' ').filter(function (w) {
+      return w !== 'года' && w !== 'год' && w !== 'г';
+    });
+    if (words.length === 0) { return null; }
+    if (words.length === 1 && /^\d{4}$/.test(words[0])) {
+      var y = Number(words[0]);
+      return (y >= 2000 && y <= 2100) ? y : null;
+    }
+    var hasThousand = words.some(function (w) { return w === 'тысячи' || w === 'тысяч' || w === 'тысяча'; });
+    if (!hasThousand) { return null; }
+    var rest = words.filter(function (w) {
+      return w !== 'две' && w !== 'два' && w !== 'тысячи' && w !== 'тысяч' && w !== 'тысяча';
+    });
+    var year = 2000;
+    if (rest.length === 0) { return 2000; }
+    if (RU_TENS[rest[0]]) {
+      year += RU_TENS[rest[0]];
+      rest.shift();
+    }
+    if (rest.length === 1) {
+      var unit = RU_DAY_UNITS[rest[0]];
+      if (unit === undefined) { return null; }
+      return year + unit;
+    }
+    if (rest.length === 0) { return year; }
+    return null;
+  }
+
+  /** День в ближайшем будущем месяце (для «до 15» / «до пятнадцатого») */
+  function nearestMonthDay(day, today) {
+    if (!(day >= 1 && day <= 31)) { return null; }
+    var base = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    for (var shift = 0; shift < 12; shift++) {
+      var candidate = new Date(base.getFullYear(), base.getMonth() + shift, day);
+      if (candidate.getDate() !== day) { continue; }
+      if (candidate < base) { continue; }
+      return localIsoDate(candidate);
+    }
+    return null;
+  }
+
+  /**
+   * Разбирает словесную дату: «пятнадцатого», «пятнадцатого января»,
+   * «пятнадцатого января две тысячи двадцать седьмого года».
+   * @returns {?string} ISO-дата или null
+   */
+  function parseRussianDatePhrase(phrase, today) {
+    var cleaned = String(phrase || '').toLowerCase()
+      .replace(/[.,;:!?]/g, ' ')
+      .replace(/\s+/g, ' ').trim();
+    if (!cleaned) { return null; }
+    var words = cleaned.split(' ');
+    if (words[0] === 'даты' || words[0] === 'дату' || words[0] === 'числа') { words.shift(); }
+    if (words.length === 0) { return null; }
+
+    var monthIdx = -1;
+    var month = 0;
+    for (var i = 0; i < words.length; i++) {
+      if (RU_MONTHS[words[i]]) { monthIdx = i; month = RU_MONTHS[words[i]]; break; }
+    }
+
+    if (monthIdx === -1) {
+      if (words.length === 1) {
+        var onlyDay = parseRussianDay(words[0]);
+        return onlyDay ? nearestMonthDay(onlyDay, today) : null;
+      }
+      return null;
+    }
+    if (monthIdx === 0) { return null; }
+    var day = parseRussianDay(words.slice(0, monthIdx).join(' '));
+    if (!day) { return null; }
+    var yearPart = words.slice(monthIdx + 1).join(' ');
+    var base = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    if (yearPart) {
+      var year = parseRussianYear(yearPart);
+      if (!year) { return null; }
+      var explicit = new Date(year, month - 1, day);
+      if (explicit.getFullYear() !== year || explicit.getMonth() !== month - 1 || explicit.getDate() !== day) {
+        return null;
+      }
+      return localIsoDate(explicit);
+    }
+    // Год не указан — ближайший будущий (текущий или следующий)
+    for (var shiftYear = 0; shiftYear < 3; shiftYear++) {
+      var yy = base.getFullYear() + shiftYear;
+      var cand = new Date(yy, month - 1, day);
+      if (cand.getMonth() !== month - 1 || cand.getDate() !== day) { continue; }
+      if (cand < base) { continue; }
+      return localIsoDate(cand);
+    }
+    return null;
+  }
+
   /**
    * Разбор срока «до 25», «на 29.12.2026» с проверкой существования даты.
    * @returns {?string} null, если дата не существует (баг 7732032)
@@ -61,15 +231,51 @@
     if (!/^\d{1,2}$/.test(token) || !(day >= 1 && day <= 31)) { return null; }
     // Ищем ближайший месяц (текущий или следующий), где такое число существует
     // и дата не раньше сегодняшней (баг 7732032: «до 32» больше не проходит).
-    for (var shift = 0; shift < 12; shift++) {
-      var y = base.getFullYear();
-      var m = base.getMonth() + shift;
-      var candidate = new Date(y, m, day);
-      if (candidate.getDate() !== day) { continue; } // такого дня в месяце нет
-      if (candidate < base) { continue; }
-      return localIsoDate(candidate);
+    return nearestMonthDay(day, today);
+  }
+
+  /**
+   * 7735140: выделяет из фразы хвост срока «до/на …» (числом или словами).
+   * Возвращает заголовок без срока, распознанную дату и признак ошибки даты.
+   */
+  function splitDuePhrase(raw, today) {
+    var m = /\s+(?:до|на)\s+([\s\S]+)$/i.exec(raw);
+    if (!m) { return { title: raw, date: null, rawDue: null, error: false }; }
+    var before = raw.slice(0, m.index).trim();
+    if (!before) { return { title: raw, date: null, rawDue: null, error: false }; }
+    var phrase = m[1].trim();
+    var normalized = phrase.toLowerCase()
+      .replace(/[.,;:!?]+$/g, '')
+      .replace(/\s+/g, ' ').trim();
+    var stripped = normalized.replace(/^(?:даты|дату|числа)\s+/, '');
+    var numeric = stripped.replace(/\s*(?:года|год|г\.?)$/, '').trim();
+
+    if (/^\d{1,2}(?:[./]\d{1,2}(?:[./]\d{2,4})?)?$/.test(numeric)) {
+      var iso = parseQuickDate(numeric, today);
+      return { title: before, date: iso, rawDue: phrase, error: !iso };
     }
-    return null;
+
+    if (/^[а-яё\s-]+$/i.test(stripped)) {
+      var words = stripped.split(/\s+/).filter(Boolean);
+      if (words.length <= 10) {
+        var hasDateWord = words.some(function (w) {
+          return Boolean(RU_MONTHS[w] || RU_DAY_UNITS[w] || RU_TENS[w]) ||
+            /^\d{1,2}$/.test(w) || w === 'тысячи' || w === 'тысяч';
+        });
+        if (hasDateWord) {
+          var isoRu = parseRussianDatePhrase(stripped, today);
+          if (isoRu) { return { title: before, date: isoRu, rawDue: phrase, error: false }; }
+          // Похоже на дату (есть месяц или день-числительное), но не разобралось
+          var likelyDate = words.some(function (w) {
+            return Boolean(RU_MONTHS[w] || RU_DAY_UNITS[w] || RU_TENS[w]) || /^\d{1,2}$/.test(w);
+          });
+          if (likelyDate) {
+            return { title: before, date: null, rawDue: phrase, error: true };
+          }
+        }
+      }
+    }
+    return { title: raw, date: null, rawDue: null, error: false };
   }
 
   function escHtml(value) {
@@ -84,6 +290,7 @@
     if (!raw) return null;
 
     var lower = raw.toLowerCase();
+    var today = new Date();
 
     // Платёжные маркеры: валюта (в т.ч. «руб.» с точкой — 7733356), слово
     // действия или срок «до/на N». Они важнее счётчика: «Оплатить
@@ -91,13 +298,11 @@
     var hasCurrency = /₽|(?:^|[^а-яё])(?:руб(?:\.|лей|ля|ль)?|р\.?)(?=$|[^а-яё])/i.test(lower);
     var hasPaymentWord = /оплат|заплат|платеж|платёж|квитанц/i.test(lower);
 
-    var dueToken = null;
-    var paymentBody = raw;
-    var dueMatch = /\s+(?:до|на)\s+(\d{1,2}(?:[./]\d{1,2}(?:[./]\d{2,4})?)?)\s*$/i.exec(paymentBody);
-    if (dueMatch) {
-      dueToken = dueMatch[1];
-      paymentBody = paymentBody.slice(0, dueMatch.index).trim();
-    }
+    // 7735140: срок понимаем и числом, и словами («до пятнадцатого»,
+    // «до пятнадцатого января две тысячи двадцать седьмого года»).
+    var dueInfo = splitDuePhrase(raw, today);
+    var dueToken = dueInfo.rawDue ? (dueInfo.date || 'invalid') : null;
+    var paymentBody = dueInfo.title;
 
     // 1. Платёж: «Название 650 руб.», «Название 340 ₽», «Название 650 до 25»
     var payMatch = /^(.+?)\s+(\d+(?:\s*\d+)*(?:[.,]\d{1,2})?)\s*(₽|руб(?:\.|лей|ля|ль)?\.?|р\.?)?\s*$/i.exec(paymentBody);
@@ -110,12 +315,12 @@
           title: title,
           amount: amountNum,
           currency: payMatch[3] || '',
-          dateToken: dueToken
+          dateToken: dueInfo.date
         };
       }
     }
 
-    var paymentIntent = hasCurrency || hasPaymentWord || Boolean(dueToken);
+    var paymentIntent = hasCurrency || hasPaymentWord || Boolean(dueInfo.rawDue);
 
     // 2. Счётчики: слова-маркеры воды/света/газа + число показания.
     // Без платёжных маркеров («Свет 340» по-прежнему показание счётчика).
@@ -145,16 +350,15 @@
       };
     }
 
-    if (payment) {
-      var today = new Date();
-      var targetDate = parseQuickDate(payment.dateToken, today);
-      if (!targetDate) {
-        return {
-          type: 'error',
-          previewText: 'Такой даты не существует. Укажите день от 1 до 31 или дату в формате ДД.ММ.ГГГГ.'
-        };
-      }
+    if (dueInfo.error) {
+      return {
+        type: 'error',
+        previewText: 'Такой даты не существует. Укажите день от 1 до 31 или дату в формате ДД.ММ.ГГГГ.'
+      };
+    }
 
+    if (payment) {
+      var targetDate = payment.dateToken || localIsoDate(today);
       return {
         type: 'payment',
         data: {
@@ -169,14 +373,18 @@
     }
 
     // 3. Дела / Задачи (всё остальное)
+    var taskTitle = dueInfo.date ? dueInfo.title : raw;
+    var taskData = {
+      title: capitalize(taskTitle),
+      priority: /срочно|важно|быстро/i.test(lower) ? 'high' : 'medium',
+      completed: false
+    };
+    if (dueInfo.date) { taskData.dueDate = dueInfo.date; }
     return {
       type: 'task',
-      data: {
-        title: capitalize(raw),
-        priority: /срочно|важно|быстро/i.test(lower) ? 'high' : 'medium',
-        completed: false
-      },
-      previewText: 'Дело: «' + capitalize(raw) + '»'
+      data: taskData,
+      previewText: 'Дело: «' + capitalize(taskTitle) + '»' +
+        (dueInfo.date ? ' · срок: ' + dueInfo.date : '')
     };
   }
 
@@ -475,9 +683,12 @@
 
       btn.disabled = true;
 
-      executeQuickAdd(parsed).then(function () {
+      executeQuickAdd(parsed).then(function (created) {
         input.value = '';
         btn.disabled = false;
+        var createdId = (created && typeof created === 'object')
+          ? (created.id !== undefined ? created.id : null)
+          : created;
 
         var previewWrap = box.nextElementSibling;
         if (previewWrap && previewWrap.hasAttribute('data-quick-preview')) {
@@ -497,6 +708,19 @@
         // 7733743: обновляем только текущий раздел — иначе добавление
         // платежа из умной строки на «Главной» открывало «Мои дела».
         var route = (window.App && window.App.getCurrentRoute) ? window.App.getCurrentRoute() : '';
+        if (parsed.type === 'task' && createdId && window.Tasks && window.Tasks.highlightTask) {
+          window.Tasks.highlightTask(createdId);
+          // 7735141: созданное из умной строки дело показываем в разделе «Дела»
+          // с прокруткой и подсветкой, чтобы было видно, куда оно добавилось.
+          if (route !== 'tasks' && window.App && typeof window.App.navigate === 'function') {
+            if (window.Tasks.invalidate) { window.Tasks.invalidate(); }
+            window.App.navigate('tasks');
+            if (window.VK && window.VK.notify) {
+              window.VK.notify('✨ Дело создано', 'success');
+            }
+            return;
+          }
+        }
         if (route === 'tasks' && window.Tasks && window.Tasks.invalidate && window.Tasks.render) {
           window.Tasks.invalidate();
           window.Tasks.render();

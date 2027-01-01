@@ -100,6 +100,9 @@
   /** Пользователь сам выбрал фильтр (7733748/7734017) */
   var filterTouched = false;
 
+  /** 7735317: поиск по подстроке названия документа */
+  var searchQuery = '';
+
   /** @type {number|null} ID редактируемого документа (null — создание) */
   var editingId = null;
 
@@ -373,6 +376,14 @@
       list = window.FamilyUI.applyScopeFilter(list);
     }
 
+    // 7735317: поиск по подстроке наименования (без учёта регистра и пробелов по краям)
+    var q = String(searchQuery || '').trim().toLowerCase();
+    if (q) {
+      list = list.filter(function (d) {
+        return String(d && d.name || '').toLowerCase().indexOf(q) !== -1;
+      });
+    }
+
     list.sort(function (a, b) {
       var da = a.expiryDate ? getDaysUntil(a.expiryDate) : Infinity;
       var db = b.expiryDate ? getDaysUntil(b.expiryDate) : Infinity;
@@ -496,7 +507,12 @@
 
     var scopeChips = window.FamilyUI ? window.FamilyUI.scopeChips('data-scope-filter') : '';
 
-    return '<div class="filter-row">' + chips + scopeChips + '</div>';
+    return '<div class="doc-search-row" style="margin-bottom:10px;">' +
+        '<input class="form-input" id="doc-search" type="search" ' +
+          'placeholder="Поиск документа по названию…" aria-label="Поиск документов по названию" ' +
+          'value="' + esc(searchQuery) + '" style="width:100%;">' +
+      '</div>' +
+      '<div class="filter-row">' + chips + scopeChips + '</div>';
   }
 
   /**
@@ -589,7 +605,7 @@
     }
 
     var warrantiesHtml = (window.ValuePack && window.ValuePack.renderWarrantiesSectionHtml)
-      ? window.ValuePack.renderWarrantiesSectionHtml(activeFilter)
+      ? window.ValuePack.renderWarrantiesSectionHtml(activeFilter, searchQuery)
       : '';
 
     el.innerHTML = '<div class="header-actions">' +
@@ -599,7 +615,7 @@
         '</button>' +
       '</div>' +
       warningsHtml() +
-      (documents.length > 0 ? filtersHtml() : '') +
+      ((documents.length > 0 || warrantiesCount > 0) ? filtersHtml() : '') +
       body +
       warrantiesHtml;
   }
@@ -636,6 +652,7 @@
     loading = false;
     activeFilter = 'expiring';
     filterTouched = false;
+    searchQuery = '';
     editingId = null;
   }
 
@@ -1080,6 +1097,10 @@
         } else {
           window.ValuePack.removeWarranty(wId).then(function () { paint(); });
         }
+      } else if (wAction === 'view-photo' && wId) {
+        if (typeof window.ValuePack.openWarrantyPhotoModal === 'function') {
+          window.ValuePack.openWarrantyPhotoModal(wId);
+        }
       }
       return;
     }
@@ -1110,6 +1131,23 @@
     }
   }
 
+  /** 7735317: живой поиск по названию документа */
+  function onAppInput(e) {
+    if (window.App && window.App.getCurrentRoute && window.App.getCurrentRoute() !== 'documents') { return; }
+    if (!e.target || e.target.id !== 'doc-search') { return; }
+    var caret = e.target.selectionStart;
+    searchQuery = e.target.value || '';
+    paint();
+    var next = document.getElementById('doc-search');
+    if (next) {
+      next.focus();
+      try {
+        var pos = typeof caret === 'number' ? Math.min(caret, next.value.length) : next.value.length;
+        next.setSelectionRange(pos, pos);
+      } catch (err) {}
+    }
+  }
+
   /** Enter/Space на карточке — открыть редактирование */
   function onAppKeydown(e) {
     if (e.key !== 'Enter' && e.key !== ' ') { return; }
@@ -1135,6 +1173,7 @@
 
     el.addEventListener('click', onAppClick);
     el.addEventListener('keydown', onAppKeydown);
+    el.addEventListener('input', onAppInput);
 
     listenersBound = true;
     console.info('[Documents] Делегаты событий привязаны.');

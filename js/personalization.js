@@ -194,6 +194,22 @@
      5. ЗВУКИ И ВИБРАЦИЯ (WEB AUDIO API + VK BRIDGE / VIBRATE)
      ================================================================ */
 
+  /**
+   * 7735331: на мобильных устройствах звуки не проигрываем — там системный
+   * беззвучный режим не всегда доступен веб-странице и звук мешает.
+   */
+  function isMobileSoundUnsafe() {
+    try {
+      var ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
+      if (/Android|iPhone|iPad|iPod|Mobile|Windows Phone/i.test(ua)) { return true; }
+      if (typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 1 &&
+          window.matchMedia && window.matchMedia('(pointer: coarse)').matches) {
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
   function getAudioContext() {
     if (!audioCtx) {
       var AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -209,6 +225,7 @@
 
   function playTone(freq1, freq2, duration) {
     try {
+      if (isMobileSoundUnsafe()) { return; }
       var ctx = getAudioContext();
       if (!ctx) return;
 

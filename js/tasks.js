@@ -1503,6 +1503,11 @@
     save: save,
     delete: removeTask,
     toggleComplete: toggleComplete,
+    /** 7735141: прокрутить к созданному делу и подсветить его после paint() */
+    highlightTask: function (id) {
+      if (id === undefined || id === null) { return; }
+      scrollToId = Number(id);
+    },
 
     /** Возвращает просроченные невыполненные задачи */
     getOverdueTasks: overdueTasks,
